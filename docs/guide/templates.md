@@ -431,7 +431,8 @@ Before it is recorded, the ref is resolved again from the stack's root; one
 that does not find the same template there (a `file://` repository ref its
 own update would refuse, say) is replaced by the template's absolute path.
 When that path is a checkout in the template cache, an update renders the
-checkout as it stands and does not refresh it.
+checkout as it stands and does not refresh it; just before the render, under
+that checkout's lock, it still checks that the template lies inside it.
 
 `answers_file` is the answers file that template's Copier writes
 (`_answers_file`). When the template chains others, these name the
@@ -761,6 +762,11 @@ same-field or asset conflicts before writing. Lists and scalar values are
 atomic; maps such as `env`, structured `build`, and `route` merge recursively.
 `--overwrite` selects the newly rendered value for conflicts. The service name,
 workspace binding, and allocated ports remain authoritative from current state.
+A service records the template it was made from by the directory it rendered,
+so a template fetched from a repository is re-rendered from its checkout in
+the template cache as it stands, not refreshed; just before the render, under
+that checkout's lock, the update checks that the template still lies inside
+it.
 
 `angee service destroy agent-my-pa` removes the manifest entry,
 releases the port lease, and deletes the build-context dir.

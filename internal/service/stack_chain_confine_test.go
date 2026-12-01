@@ -13,8 +13,6 @@ import (
 	"github.com/ang-ee/angee-operator/api"
 	"github.com/ang-ee/angee-operator/internal/copierx"
 	"github.com/ang-ee/angee-operator/internal/fslock"
-	"github.com/ang-ee/angee-operator/internal/vcs"
-	"github.com/ang-ee/angee-operator/internal/vcs/gitdriver"
 )
 
 // writeTemplateRepository writes a git repository at dir holding a stacks/dev
@@ -748,67 +746,179 @@ func TestStackChainReachesItsTemplateAtAnotherRef(t *testing.T) {
 	})
 }
 
-// beforeAdd runs before its driver adds a slot, as another process could act
-// while a create cuts its slots.
-type beforeAdd struct {
-	vcs.Driver
-	before func() error
+// renderEntryPoint is a command that renders a template it resolves from
+// the template registry: prepare makes what the command needs, before the
+// template is tampered with, and run is the command itself.
+type renderEntryPoint struct {
+	name    string
+	prepare func(t *testing.T) (run func() error)
+	// p is the platform run uses, whose templateResolved the test sets.
+	p func() *Platform
 }
 
-func (d beforeAdd) Add(ctx context.Context, s vcs.Slot, dest vcs.Dest, configure func(context.Context, string) error) error {
-	if err := d.before(); err != nil {
-		return err
+// renderEntryPoints are every command that renders a template, each from a
+// registry template of its kind: stack init and update, workspace create and
+// update, service create and update. A service records the path it rendered
+// from, a checkout of the template cache, which its update names.
+func renderEntryPoints(ctx context.Context) []renderEntryPoint {
+	var p *Platform
+	platform := func() *Platform { return p }
+	newPlatform := func(t *testing.T) *Platform {
+		var err error
+		if p, err = New(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	return d.Driver.Add(ctx, s, dest, configure)
+	return []renderEntryPoint{
+		{name: "stack init", p: platform, prepare: func(t *testing.T) func() error {
+			newPlatform(t)
+			return func() error {
+				_, err := p.StackInit(ctx, "dev@main", filepath.Join(t.TempDir(), "stack"), nil, false)
+				return err
+			}
+		}},
+		{name: "stack update", p: platform, prepare: func(t *testing.T) func() error {
+			target := filepath.Join(t.TempDir(), "stack")
+			if _, err := newPlatform(t).StackInit(ctx, "dev@main", target, nil, false); err != nil {
+				t.Fatalf("StackInit: %v", err)
+			}
+			var err error
+			if p, err = New(target); err != nil {
+				t.Fatal(err)
+			}
+			return func() error {
+				_, err := p.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{})
+				return err
+			}
+		}},
+		{name: "workspace create", p: platform, prepare: func(t *testing.T) func() error {
+			newPlatform(t)
+			return func() error {
+				_, err := p.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{Template: "ws@main", Name: "feature-a"})
+				return err
+			}
+		}},
+		{name: "workspace update", p: platform, prepare: func(t *testing.T) func() error {
+			if _, err := newPlatform(t).WorkspaceCreate(ctx, api.WorkspaceCreateRequest{Template: "ws@main", Name: "feature-a"}); err != nil {
+				t.Fatalf("WorkspaceCreate: %v", err)
+			}
+			return func() error {
+				_, err := p.WorkspaceUpdate(ctx, "feature-a", api.WorkspaceUpdateRequest{})
+				return err
+			}
+		}},
+		{name: "service create", p: platform, prepare: func(t *testing.T) func() error {
+			p, _ = setupServiceCreateFixture(t)
+			return func() error {
+				_, err := p.ServiceCreate(ctx, api.ServiceCreateRequest{Template: "agent@main", Workspace: "my-pa"})
+				return err
+			}
+		}},
+		{name: "service update", p: platform, prepare: func(t *testing.T) func() error {
+			p, _ = setupServiceCreateFixture(t)
+			if _, err := p.ServiceCreate(ctx, api.ServiceCreateRequest{Template: "agent@main", Workspace: "my-pa"}); err != nil {
+				t.Fatalf("ServiceCreate: %v", err)
+			}
+			return func() error {
+				_, err := p.ServiceUpdateFromTemplate(ctx, "agent-my-pa", api.ServiceUpdateTemplateRequest{})
+				return err
+			}
+		}},
+	}
 }
 
-// A workspace template fetched from a repository is checked again just
-// before the render, under its checkout's lock, as a stack template is: one
-// that has become a symlink out of its checkout since it was resolved (here
-// while the create cuts its slot, as another process refreshing the shared
-// cache could make it) is refused, and nothing of the workspace is rendered.
-func TestWorkspaceCreateChecksItsRepositoryTemplateAgainBeforeTheRender(t *testing.T) {
-	f := newGitSourceFixture(t, "")
+// writeRenderRegistry makes a template registry holding a template of each
+// kind the render entry points take, and sets ANGEE_TEMPLATE_REGISTRY to it.
+func writeRenderRegistry(t *testing.T) {
+	t.Helper()
 	isolateTemplateCache(t)
-	registry := filepath.Join(f.base, "registry")
-	workspaceTemplate := f.template("swapped", map[string]string{"app": f.app("mode: clone\nref: main\nsubpath: app")})
-	if err := os.MkdirAll(filepath.Join(registry, "templates", "workspaces"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(workspaceTemplate, filepath.Join(registry, "templates", "workspaces", "swapped")); err != nil {
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: reg\n"})
+	writeChainTemplate(t, filepath.Join(registry, "templates", "workspaces", "ws"), "_subdirectory: template\n_angee:\n  kind: workspace\n  name: ws\n", map[string]string{"README.md": "workspace\n"})
+	if err := os.CopyFS(filepath.Join(registry, "templates", "services", "agent"), os.DirFS(fixtureTemplatePath(t, "claude-code"))); err != nil {
 		t.Fatal(err)
 	}
 	commitTemplateRepo(t, registry)
 	t.Setenv(templateRegistryEnv, registry)
-	victim := writeChainTemplate(t, filepath.Join(f.base, "victim"), "_subdirectory: template\n_angee:\n  kind: workspace\n  name: swapped\n", map[string]string{"VICTIM.txt": "outside the checkout\n"})
+}
 
-	var swapped string
-	git := gitdriver.New(f.platform.gitClient())
-	f.platform.slotDrivers = func(vcs.Slot) vcs.Driver {
-		return beforeAdd{Driver: git, before: func() error {
-			cache, err := os.UserCacheDir()
-			if err != nil {
-				return err
+// Every command that renders a template from a checkout of the template
+// cache renders it through prepareTemplateRender: the template is checked
+// again just before the render, under its checkout's lock. Here another
+// process stands between the command's resolution of the template and its
+// render (Platform.templateResolved):
+//   - one that swaps the template for a symlink to a copy of it outside the
+//     checkout, which the render refuses, rendering nothing of the copy;
+//   - one that holds the checkout's lock, so the render waits, and with
+//     ANGEE_LOCK_TIMEOUT set is refused as a conflict naming the checkout.
+//
+// A command that rendered with copierx.PrepareReconcile alone, or locked
+// without checking, fails one or the other.
+func TestEveryRenderChecksItsTemplateAgainUnderItsCheckoutsLock(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range renderEntryPoints(ctx) {
+		t.Run(tc.name+"/swapped", func(t *testing.T) {
+			writeRenderRegistry(t)
+			run := tc.prepare(t)
+			var swapped string
+			tc.p().templateResolved = func(source templateSource) {
+				if swapped != "" || source.cacheCheckout() == "" {
+					return
+				}
+				swapped = source.Path
+				victim := filepath.Join(t.TempDir(), "victim")
+				if err := os.CopyFS(victim, os.DirFS(source.Path)); err != nil {
+					t.Fatal(err)
+				}
+				mustWriteFile(t, filepath.Join(victim, "template", "VICTIM.txt"), "outside the checkout\n")
+				if err := os.RemoveAll(source.Path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(victim, source.Path); err != nil {
+					t.Fatal(err)
+				}
 			}
-			checkouts, _ := filepath.Glob(filepath.Join(cache, "angee", "templates", "*", "repo"))
-			if len(checkouts) != 1 {
-				return fmt.Errorf("template checkouts = %q, want one", checkouts)
+			err := run()
+			if swapped == "" {
+				t.Fatalf("no template from the cache was resolved (error %v)", err)
 			}
-			swapped = filepath.Join(checkouts[0], "templates", "workspaces", "swapped")
-			if err := os.RemoveAll(swapped); err != nil {
-				return err
+			if err == nil || !strings.Contains(err.Error(), "leaves the repository it was fetched from") {
+				t.Fatalf("%s with its template swapped for a symlink out of its checkout: error = %v, want it refused", tc.name, err)
 			}
-			return os.Symlink(victim, swapped)
-		}}
-	}
-	_, err := f.platform.WorkspaceCreate(context.Background(), api.WorkspaceCreateRequest{Template: "swapped@main", Name: "feature-a"})
-	if want := `template "workspaces/swapped" leaves the repository it was fetched from`; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("WorkspaceCreate() error = %v, want %q", err, want)
-	}
-	if swapped == "" {
-		t.Fatal("the slot was never cut, so the template was not swapped before the render")
-	}
-	if pathExists(t, filepath.Join(f.workspace("feature-a"), "VICTIM.txt")) {
-		t.Error("the create rendered the template outside the checkout")
+			if rendered, _ := filepath.Glob(filepath.Join(tc.p().root, "*", "*", "VICTIM.txt")); len(rendered) > 0 {
+				t.Errorf("%s rendered the copy outside the checkout: %q", tc.name, rendered)
+			}
+		})
+		t.Run(tc.name+"/locked", func(t *testing.T) {
+			writeRenderRegistry(t)
+			run := tc.prepare(t)
+			t.Setenv("ANGEE_LOCK_TIMEOUT", "100ms")
+			var holder *fslock.Lock
+			var checkout string
+			tc.p().templateResolved = func(source templateSource) {
+				if holder != nil || source.cacheCheckout() == "" {
+					return
+				}
+				checkout = source.cacheCheckout()
+				lockPath, err := primaryLockPath(checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holder = fslock.New(lockPath)
+				if err := holder.Lock(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := run()
+			if holder == nil {
+				t.Fatalf("no template from the cache was resolved (error %v)", err)
+			}
+			_ = holder.Unlock()
+			var conflict *OperationError
+			if !errors.As(err, &conflict) || conflict.Code != CodeConflict || !strings.Contains(err.Error(), "another angee process is changing template checkout "+checkout) {
+				t.Fatalf("%s while its template checkout's lock is held: error = %v, want a conflict naming the checkout", tc.name, err)
+			}
+		})
 	}
 }

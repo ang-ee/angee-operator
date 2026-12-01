@@ -162,8 +162,9 @@ func (p *Platform) buildStackRenderPlan(ctx context.Context, source templateSour
 }
 
 // prepareTemplateRender renders plan, whose layers are sources' templates,
-// after checking once more that every template it renders from a repository
-// is still inside its checkout (templateSource.confined). The render reads
+// after checking once more that every template it renders from a checkout of
+// the template cache is still inside it (templateSource.confined,
+// cacheCheckout). The render reads
 // each layer's directory as a plain path, so the check made when the
 // template was resolved is repeated just before the render reads it, and
 // both hold the lock of every checkout the templates came from
@@ -174,8 +175,8 @@ func (p *Platform) buildStackRenderPlan(ctx context.Context, source templateSour
 func prepareTemplateRender(ctx context.Context, plan copierx.RenderPlan, sources []templateSource, opts copierx.ReconcileOptions) (prepared *copierx.PreparedReconcile, err error) {
 	var checkouts []string
 	for _, source := range sources {
-		if source.Checkout != "" {
-			checkouts = append(checkouts, source.Checkout)
+		if checkout := source.cacheCheckout(); checkout != "" {
+			checkouts = append(checkouts, checkout)
 		}
 	}
 	slices.Sort(checkouts)

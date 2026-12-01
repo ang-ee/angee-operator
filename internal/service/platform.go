@@ -40,16 +40,20 @@ type Platform struct {
 	slotDrivers     func(vcs.Slot) vcs.Driver                   // nil selects slotDriver's default
 	jjProbe         func(context.Context) jjdriver.Capabilities // nil probes this machine (jjdriver.Probe)
 	migrateFault    func(step string) error                     // a test's failure after a migrate step; nil fails none
-	jobOutput       *jobOutputSink
-	interactive     bool
-	jobRunsMu       sync.RWMutex
-	jobRuns         map[string]api.JobRunOperation
-	activeJobRun    bool
-	jobRunStacks    map[string]*manifest.Stack
-	jobRunCompiled  map[string]*CompiledStack
-	jobRunOrder     []string
-	detachedContext context.Context
-	mutationLease   chan struct{}
+	// templateResolved is a test's step after a template resolves, before
+	// anything renders it, standing for another process that refreshes the
+	// shared template cache meanwhile; nil does nothing.
+	templateResolved func(templateSource)
+	jobOutput        *jobOutputSink
+	interactive      bool
+	jobRunsMu        sync.RWMutex
+	jobRuns          map[string]api.JobRunOperation
+	activeJobRun     bool
+	jobRunStacks     map[string]*manifest.Stack
+	jobRunCompiled   map[string]*CompiledStack
+	jobRunOrder      []string
+	detachedContext  context.Context
+	mutationLease    chan struct{}
 }
 
 // Option configures a Platform.

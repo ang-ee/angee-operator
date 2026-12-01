@@ -2738,7 +2738,13 @@ func (p *Platform) resolveTemplateSource(ctx context.Context, ref, kind string) 
 	if err != nil {
 		return templateSource{}, err
 	}
-	return source, source.confined()
+	if err := source.confined(); err != nil {
+		return source, err
+	}
+	if p.templateResolved != nil {
+		p.templateResolved(source)
+	}
+	return source, nil
 }
 
 // locateTemplateSource is resolveTemplateSource before the checkout
