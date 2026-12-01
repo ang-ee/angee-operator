@@ -663,7 +663,15 @@ is read from, in order: the remote branch git has the local branch of that
 name track, the clone remote's branch, then the other remotes' branches by
 remote name. For `repo:` that is `origin`'s, unless the local branch tracks
 another remote. The same base is used for a new worktree slot's start, for
-status counts and for `sync-base`.
+status counts and for `sync-base`. A base no remote has as a branch, such
+as a tag, a commit or a branch only the cache holds, is read as the cache
+has it. The cache's own branch of a name a remote has is never the base:
+only `source pull` moves it, so after the remote's history is rewritten it
+can hold commits the remote no longer has. When it holds commits the base
+does not, the slot is still cut at the base, as the source's fetch just
+brought it, with a warning that names both and their commits:
+merge the cache's branch into the slot if the slot needs them, or point the
+branch at the base in the cache. A jj slot starts the same way (below).
 
 ### How the cache follows the manifest
 
@@ -795,8 +803,10 @@ workspaces:
   detached HEAD. A slot of a local store without one has none.
 - **Where it starts.** On the bookmark named by the slot's `branch` when the
   primary has it, else at the base: `ref` (or the source's `default_ref`) on
-  the source's clone remote, else the local bookmark. A jj slot needs a base.
-  No bookmark or branch is created for it.
+  the source's clone remote (`main@origin`), else the local bookmark. A jj
+  slot needs a base. No bookmark or branch is created for it. A local
+  bookmark that holds commits the remote one does not is left out, with the
+  same warning as for a worktree slot.
 - **Its name.** The jj workspace is named `<stack>--<workspace>`, with
   `--<slot>` added when a workspace has several jj slots of one primary. The
   name is computed from the manifest, never stored, so none of the stack,

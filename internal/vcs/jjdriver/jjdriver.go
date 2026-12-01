@@ -285,9 +285,20 @@ func (d Driver) upstream(ctx context.Context, dir, branch string, marks []bookma
 // hasBookmark reports whether marks holds bookmark name on remote (local
 // when remote is empty), pointing somewhere.
 func hasBookmark(marks []bookmark, name, remote string) bool {
-	return slices.ContainsFunc(marks, func(m bookmark) bool {
+	_, ok := findBookmark(marks, name, remote)
+	return ok
+}
+
+// findBookmark returns bookmark name on remote (local when remote is empty)
+// from marks, when it is there and points somewhere.
+func findBookmark(marks []bookmark, name, remote string) (bookmark, bool) {
+	i := slices.IndexFunc(marks, func(m bookmark) bool {
 		return m.Name == name && m.Remote == remote && m.present()
 	})
+	if i < 0 {
+		return bookmark{}, false
+	}
+	return marks[i], true
 }
 
 // operationArgs print the repository's latest operation.

@@ -89,6 +89,14 @@ func newJJFixture(t *testing.T, vcsName string) *jjFixture {
 	t.Helper()
 	isolateJJ(t)
 	requireJJSlotsHere(t)
+	return newGitSourceFixture(t, vcsName)
+}
+
+// newGitSourceFixture is newJJFixture for a test whose slots need no jj: the
+// stack and the remote, in the same isolated HOME.
+func newGitSourceFixture(t *testing.T, vcsName string) *jjFixture {
+	t.Helper()
+	isolateJJ(t)
 	f := newJJStack(t, vcsName)
 	runGit(t, f.base, "init", "-q", "--bare", "-b", "main", f.remote)
 	runGit(t, f.base, "clone", "-q", f.remote, f.seed)
@@ -378,6 +386,58 @@ func TestJJSlotBesideAWorktreeSlotOfOneCache(t *testing.T) {
 	}
 	if status, err := f.platform.WorkspaceSourceFetch(ctx, "feature-a", "work"); err != nil || status.Mode != manifest.WorkspaceSourceModeJJ {
 		t.Errorf("WorkspaceSourceFetch() of the jj slot = %+v, %v, want it fetched and read as a jj slot", status, err)
+	}
+}
+
+// A slot is cut from the base its source's fetch brought, origin/main (jj:
+// main@origin), never from the cache's own main, here a commit the remote's
+// history no longer has, as a shared cache is left after a force-push
+// upstream. The create warns, naming both and what the slot leaves out, and
+// changes nothing in the cache. The slot then reads clean, counted against
+// the same remote base.
+func TestASlotIsCutFromTheFetchedBaseNotACacheMainTheRemoteRewrote(t *testing.T) {
+	for _, tc := range []struct {
+		mode, fields, start string
+	}{
+		{mode: "worktree", fields: "mode: worktree\nbranch: \"${inputs.branch}\"\nref: main\nsubpath: app", start: "origin/main"},
+		{mode: "jj", fields: "mode: jj\nref: main\nsubpath: app", start: "main@origin"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := newGitSourceFixture(t, "")
+			if tc.mode == "jj" {
+				requireJJSlotsHere(t)
+			}
+			runGit(t, f.base, "clone", "-q", f.remote, f.cache())
+			stale := strings.TrimSpace(runGitOutput(t, f.cache(), "rev-parse", "main"))
+			runGit(t, f.seed, "switch", "-q", "--orphan", "rewritten")
+			mustWriteFile(t, filepath.Join(f.seed, "r.txt"), "rewritten\n")
+			runGit(t, f.seed, "add", "r.txt")
+			runGit(t, f.seed, "commit", "-q", "-m", "rewritten")
+			runGit(t, f.seed, "push", "-q", "--force", "origin", "rewritten:main")
+			rewritten := strings.TrimSpace(runGitOutput(t, f.seed, "rev-parse", "HEAD"))
+
+			var log bytes.Buffer
+			ctx := logctx.With(context.Background(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			template := f.template("rewritten", map[string]string{"app": f.app(tc.fields)})
+			if _, err := f.platform.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{Template: template, Name: "feature-a", Inputs: map[string]string{"branch": "feature-a"}}); err != nil {
+				t.Fatalf("WorkspaceCreate() error = %v", err)
+			}
+			slot := filepath.Join(f.workspace("feature-a"), "app")
+			if got := strings.TrimSpace(runGitOutput(t, slot, "rev-parse", "HEAD")); got != rewritten {
+				t.Errorf("the slot starts at %s, want the fetched %s %s, not the cache's main %s", got, tc.start, rewritten, stale)
+			}
+			if got := strings.TrimSpace(runGitOutput(t, f.cache(), "rev-parse", "main")); got != stale {
+				t.Errorf("the cache's main moved to %s; a create must leave it at %s", got, stale)
+			}
+			for _, part := range []string{"starts at " + tc.start + " (" + vcs.ShortID(rewritten) + ")", "not at main (" + vcs.ShortID(stale) + ")", "main holds 1 commit(s) " + tc.start + " does not"} {
+				if !strings.Contains(log.String(), part) {
+					t.Errorf("warnings = %q, want %q in them", log.String(), part)
+				}
+			}
+			if got := f.slotStatus("feature-a", "app"); got.State != "clean" || !got.Pushed || got.Ahead != 0 || got.Behind != 0 {
+				t.Errorf("slot status = %+v, want clean and pushed at its base", got)
+			}
+		})
 	}
 }
 

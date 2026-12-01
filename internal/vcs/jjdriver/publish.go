@@ -226,7 +226,7 @@ func (d Driver) ownBranch(ctx context.Context, s vcs.Slot, p pending, remote, br
 		var ids []string
 		for _, c := range cs {
 			if !slices.ContainsFunc(ours, func(o commit) bool { return o.ChangeID == c.ChangeID }) {
-				ids = append(ids, shortID(c.CommitID))
+				ids = append(ids, vcs.ShortID(c.CommitID))
 			}
 		}
 		return ids
@@ -271,7 +271,7 @@ func (d Driver) ownBranch(ctx context.Context, s vcs.Slot, p pending, remote, br
 			return err
 		}
 		if len(stray) > 0 {
-			moved := &vcs.BranchMovedError{Branch: branch, Commits: shortIDs(commitIDs(stray))}
+			moved := &vcs.BranchMovedError{Branch: branch, Commits: vcs.ShortIDs(commitIDs(stray))}
 			if err := d.mergeableStray(ctx, s.Path, p, off, remote, len(stray), moved); err != nil {
 				return err
 			}
@@ -341,7 +341,7 @@ func (d Driver) mergeableStray(ctx context.Context, dir string, p pending, off r
 	if err != nil {
 		return err
 	}
-	moved.Heads = shortIDs(commitIDs(heads))
+	moved.Heads = vcs.ShortIDs(commitIDs(heads))
 	return nil
 }
 
@@ -394,10 +394,10 @@ func (d Driver) unpushable(ctx context.Context, s vcs.Slot, p pending, remote st
 	refused := &vcs.UnpushableCommitsError{}
 	for _, c := range unsent {
 		if c.Conflict {
-			refused.Conflicted = append(refused.Conflicted, shortID(c.Commit.CommitID))
+			refused.Conflicted = append(refused.Conflicted, vcs.ShortID(c.Commit.CommitID))
 		}
 		if c.Commit.Description == "" {
-			refused.Undescribed = append(refused.Undescribed, shortID(c.Commit.CommitID))
+			refused.Undescribed = append(refused.Undescribed, vcs.ShortID(c.Commit.CommitID))
 		}
 	}
 	if len(refused.Conflicted) == 0 && len(refused.Undescribed) == 0 {
@@ -516,7 +516,7 @@ func (d Driver) PreparePublish(ctx context.Context, s vcs.Slot, plan vcs.Publish
 		return err
 	}
 	if len(wc.Commit.Parents) != 1 || wc.Commit.Parents[0] != plan.Commit {
-		return fmt.Errorf("jj slot %s: its working copy no longer sits on %s, the commit its publish checked: %w", s.Path, shortID(plan.Commit), vcs.ErrCheckoutMoved)
+		return fmt.Errorf("jj slot %s: its working copy no longer sits on %s, the commit its publish checked: %w", s.Path, vcs.ShortID(plan.Commit), vcs.ErrCheckoutMoved)
 	}
 	if _, err := d.jj.snapshot(ctx, s.Path, "bookmark", "set", "-r", commitOf(plan.Commit).String(), "--", quote(plan.Branch)); err != nil {
 		return fmt.Errorf("set bookmark %q in %s: %w", plan.Branch, s.Path, err)
@@ -590,7 +590,7 @@ func (d Driver) Publish(ctx context.Context, s vcs.Slot, plan vcs.PublishPlan) (
 		if where, err := d.pushedAt(ctx, s.Path, plan); err != nil {
 			warned = append(warned, fmt.Sprintf("Pushed, but reading %s@%s after the push failed: %v", plan.Branch, plan.Remote, err))
 		} else if !slices.Equal(where, []string{plan.Commit}) {
-			warned = append(warned, fmt.Sprintf("Pushed, but jj reads %s@%s at %s, not at %s, the commit the publish checked.", plan.Branch, plan.Remote, strings.Join(shortIDs(where), ", "), shortID(plan.Commit)))
+			warned = append(warned, fmt.Sprintf("Pushed, but jj reads %s@%s at %s, not at %s, the commit the publish checked.", plan.Branch, plan.Remote, strings.Join(vcs.ShortIDs(where), ", "), vcs.ShortID(plan.Commit)))
 		}
 	}
 	if len(warned) > 0 {
@@ -618,15 +618,6 @@ func (d Driver) pushedAt(ctx context.Context, dir string, plan vcs.PublishPlan) 
 		}
 	}
 	return nil, nil
-}
-
-// shortIDs cuts each of ids to the length jj shows.
-func shortIDs(ids []string) []string {
-	short := make([]string, len(ids))
-	for i, id := range ids {
-		short[i] = shortID(id)
-	}
-	return short
 }
 
 // PlanPush plans a push of the slot as a publish to the remote it pushes to

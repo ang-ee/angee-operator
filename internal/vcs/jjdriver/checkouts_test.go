@@ -84,7 +84,7 @@ func TestStoreWithoutGit(t *testing.T) {
 // slot of a primary with no .git is added without --colocate and removed
 // without a git prune.
 func TestLifecycleCommandsWithoutGit(t *testing.T) {
-	home := fakeTools(t, map[string]string{"jj-version": "jj 0.0.0\n"})
+	home := fakeTools(t, map[string]string{"jj-version": "jj 0.0.0\n", "jj-op-log": `{"id":"0123abcd","parents":[],"is_snapshot":false}` + "\n", "jj-bookmark-list": ""})
 	ctx := context.Background()
 	root := t.TempDir()
 	primary := filepath.Join(root, "primary")

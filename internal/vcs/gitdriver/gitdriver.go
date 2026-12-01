@@ -179,16 +179,21 @@ func commitsBeyondBase(ctx context.Context, client git.Client, dir, base, baseRe
 	return countBeyond(ctx, client, dir, baseRefs(ctx, client, dir, base, baseRemote))
 }
 
-// baseRefs returns the refs at dir that hold base: base itself when it exists,
-// then its remote counterpart when that is another ref.
+// baseRefs returns the refs at dir that hold base: its remote counterpart
+// (git.Client.SyncBaseRef, the ref sync-base brings in) when that is another
+// ref, then base itself when it exists.
 func baseRefs(ctx context.Context, client git.Client, dir, base, baseRemote string) []string {
 	return slices.Collect(eachBaseRef(ctx, client, dir, base, baseRemote))
 }
 
 // startRef is the ref a worktree cut from the cache at dir starts at: the
 // first of baseRefs, the one Status counts a slot without an upstream
-// against. remote reports that it is base's remote counterpart. When neither
-// exists, base itself is returned for git to resolve.
+// against, so the base's remote counterpart as the cache's last fetch left
+// it, and never the cache's own branch of that name while that exists: only
+// `source pull` moves the branch, and a rewrite of the remote's history
+// leaves it on commits the remote no longer has. remote reports that ref is
+// that counterpart. When neither exists, base itself is returned for git to
+// resolve.
 func startRef(ctx context.Context, client git.Client, dir, base, baseRemote string) (ref string, remote bool) {
 	for ref := range eachBaseRef(ctx, client, dir, base, baseRemote) {
 		return ref, ref != base
@@ -196,20 +201,44 @@ func startRef(ctx context.Context, client git.Client, dir, base, baseRemote stri
 	return base, false
 }
 
-// eachBaseRef yields the refs baseRefs lists, in its order, looking the
-// remote counterpart up only when the caller goes on past base.
+// eachBaseRef yields the refs baseRefs lists, in its order, looking base
+// itself up only when the caller goes on past its remote counterpart.
 func eachBaseRef(ctx context.Context, client git.Client, dir, base, baseRemote string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		if base == "" {
 			return
 		}
-		if client.RefExists(ctx, dir, base) && !yield(base) {
+		if remote, err := client.SyncBaseRef(ctx, dir, base, baseRemote); err == nil && remote != base && !yield(remote) {
 			return
 		}
-		if remote, err := client.SyncBaseRef(ctx, dir, base, baseRemote); err == nil && remote != base {
-			yield(remote)
+		if client.RefExists(ctx, dir, base) {
+			yield(base)
 		}
 	}
+}
+
+// localBase reads the cache's own branch of base's name beside start, the
+// remote counterpart a slot was cut at, for vcs.WarnLocalBaseLeftOut: the
+// commits it holds that start does not, and only when there are some, the
+// two commits. A cache with no such branch leaves nothing out.
+func localBase(ctx context.Context, client git.Client, primary, base, start string) (vcs.LocalBase, error) {
+	branch := "refs/heads/" + base
+	if !client.RefExists(ctx, primary, branch) {
+		return vcs.LocalBase{}, nil
+	}
+	leftOut, err := client.CountFromNotOn(ctx, primary, branch, start)
+	if err != nil || leftOut == 0 {
+		return vcs.LocalBase{}, err
+	}
+	startCommit, err := client.Commit(ctx, primary, start)
+	if err != nil {
+		return vcs.LocalBase{}, err
+	}
+	localCommit, err := client.Commit(ctx, primary, branch)
+	if err != nil {
+		return vcs.LocalBase{}, err
+	}
+	return vcs.LocalBase{Start: start, StartCommits: []string{startCommit}, Local: base, LocalCommits: []string{localCommit}, LeftOut: leftOut}, nil
 }
 
 func countBeyond(ctx context.Context, client git.Client, dir string, bases []string) (int, bool) {

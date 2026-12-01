@@ -1,9 +1,11 @@
 package jjdriver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/ang-ee/angee-operator/internal/copierx"
 	"github.com/ang-ee/angee-operator/internal/git"
+	"github.com/ang-ee/angee-operator/internal/logctx"
 	"github.com/ang-ee/angee-operator/internal/vcs"
 )
 
@@ -231,6 +234,69 @@ func TestAddOnAnExistingBookmark(t *testing.T) {
 	}
 	if status.CurrentRef != "topic" || !status.Pushed {
 		t.Errorf("Status() = %+v, want on topic and pushed", status)
+	}
+}
+
+// TestAddStartsAtTheRemoteBaseAndNamesALocalMainItLeavesOut cuts a slot
+// from a cache whose local main the remote has rewritten away, as a
+// force-push leaves a shared cache: jj does not move a local bookmark that
+// does not track the remote one, which a cache colocated after its clone's
+// fetch does not. The slot starts at main@origin, the fetched base, and Add
+// warns, naming both bookmarks and their commits, that the slot leaves out
+// the commit only the local main holds. A slot on its branch's bookmark
+// starts there, with no warning, and so does one cut while the local main is
+// behind the remote one, which holds it.
+func TestAddStartsAtTheRemoteBaseAndNamesALocalMainItLeavesOut(t *testing.T) {
+	f := newPrimary(t)
+	oldMain := f.gitOut(f.primary, "rev-parse", "main")
+	add := func(s vcs.Slot) string {
+		t.Helper()
+		var log bytes.Buffer
+		ctx := logctx.With(context.Background(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		if err := driver().Add(ctx, s, f.dest(s), nil); err != nil {
+			t.Fatalf("Add(%s) error = %v", s.Name, err)
+		}
+		return log.String()
+	}
+
+	f.write(f.seed, "g.txt", "two\n")
+	f.git(f.seed, "add", ".")
+	f.git(f.seed, "commit", "-q", "-m", "two")
+	f.git(f.seed, "push", "-q", "origin", "HEAD:main")
+	f.git(f.primary, "fetch", "-q", f.remoteName)
+	if warning := add(f.slotSpec("workspaces/behind/src", "stack--behind", "")); warning != "" {
+		t.Errorf("Add() over a local main behind main@origin warned %q, want nothing", warning)
+	}
+
+	f.git(f.seed, "switch", "-q", "--orphan", "rewritten")
+	f.write(f.seed, "r.txt", "rewritten\n")
+	f.git(f.seed, "add", "r.txt")
+	f.git(f.seed, "commit", "-q", "-m", "rewritten")
+	f.git(f.seed, "push", "-q", "--force", "origin", "rewritten:main")
+	f.git(f.primary, "fetch", "-q", f.remoteName)
+	fetched := f.gitOut(f.primary, "rev-parse", f.remoteName+"/main")
+	f.git(f.primary, "branch", "-q", "topic", oldMain)
+
+	s := f.slotSpec("workspaces/ws/src", "stack--ws", "workspace/ws")
+	warning := add(s)
+	if got := f.gitOut(s.Path, "rev-parse", "HEAD"); got != fetched {
+		t.Errorf("the slot starts at %s, want the fetched main@origin %s, not the local main %s", got, fetched, oldMain)
+	}
+	if got := f.gitOut(f.primary, "rev-parse", "main"); got != oldMain {
+		t.Errorf("the local main moved to %s; Add must leave it at %s", got, oldMain)
+	}
+	for _, part := range []string{"starts at main@origin (" + vcs.ShortID(fetched) + ")", "not at main (" + vcs.ShortID(oldMain) + ")", "main holds 1 commit(s) main@origin does not"} {
+		if !strings.Contains(warning, part) {
+			t.Errorf("warnings = %q, want %q in them", warning, part)
+		}
+	}
+
+	topic := f.slotSpec("workspaces/topic/src", "stack--topic", "topic")
+	if warning := add(topic); warning != "" {
+		t.Errorf("Add() on the branch's bookmark warned %q, want nothing", warning)
+	}
+	if got := f.gitOut(topic.Path, "rev-parse", "HEAD"); got != oldMain {
+		t.Errorf("the slot on bookmark topic starts at %s, want %s", got, oldMain)
 	}
 }
 
@@ -677,12 +743,18 @@ func TestLifecycleRefusesMissingFacts(t *testing.T) {
 // lifecycle runs and where: `jj git init` outside any repository; the
 // workspace list and the forget on the primary's repository without a
 // working copy; `jj workspace add` in the primary, with the name, the start
-// revset and the path as single arguments; and git's worktree list before
-// the add and after the forget, which finds no registration at the slot's
-// path to drop. Nothing prunes. The primary has a .git, as a source's cache
-// has, so the slot is colocated.
+// revset and the path as single arguments; the new slot's bookmarks of its
+// branch and base, read without a working copy at the operation the add left
+// (for WarnLocalBaseLeftOut); and git's worktree list before the add and
+// after the forget, which finds no registration at the slot's path to drop.
+// Nothing prunes. The primary has a .git, as a source's cache has, so the
+// slot is colocated.
 func TestLifecycleCommands(t *testing.T) {
-	home := fakeTools(t, map[string]string{"jj-version": "jj 0.0.0\n"})
+	home := fakeTools(t, map[string]string{
+		"jj-version":       "jj 0.0.0\n",
+		"jj-op-log":        `{"id":"0123abcd","parents":["0000"],"is_snapshot":false}` + "\n",
+		"jj-bookmark-list": "",
+	})
 	ctx := context.Background()
 	d := driver()
 	root := t.TempDir()
@@ -719,6 +791,8 @@ func TestLifecycleCommands(t *testing.T) {
 		{"jj", primary, jj("-R", ".", "--ignore-working-copy", "workspace", "list", "-T", workspacesTemplate)},
 		{"git", primary, []string{"worktree", "list", "--porcelain"}},
 		{"jj", primary, jj("-R", ".", "workspace", "add", "--colocate", "--name=stack--ws", "-r", start, "--", s.Path)},
+		{"jj", s.Path, jj("-R", ".", "--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", operationEntryTemplate)},
+		{"jj", s.Path, jj("-R", ".", "--ignore-working-copy", "--at-op", "0123abcd", "bookmark", "list", "--all-remotes", "-T", bookmarksTemplate, exact("workspace/ws"), exact("main"))},
 		{"jj", primary, jj("-R", ".", "--ignore-working-copy", "workspace", "forget", "--", "stack--ws")},
 		{"git", primary, []string{"worktree", "list", "--porcelain"}},
 	}

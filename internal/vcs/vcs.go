@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ang-ee/angee-operator/api"
+	"github.com/ang-ee/angee-operator/internal/logctx"
 )
 
 // Slot modes: how a slot's checkout is made, which Driver.Add and
@@ -229,6 +230,49 @@ type Warning struct {
 }
 
 func (e *Warning) Error() string { return e.Text }
+
+// LocalBase is the primary's own ref of a slot's base name, beside the
+// remote ref the slot was cut at: what WarnLocalBaseLeftOut names. Each ref's
+// commits are one, or several for a jj bookmark in conflict.
+type LocalBase struct {
+	// Start is the remote ref the slot starts at, in the driver's spelling
+	// (origin/main, main@origin).
+	Start        string
+	StartCommits []string
+	// Local is the primary's own ref of the base's name (main).
+	Local        string
+	LocalCommits []string
+	// LeftOut counts the commits Local reaches and Start does not.
+	LeftOut int
+}
+
+// WarnLocalBaseLeftOut warns, through ctx's logger, that the slot was cut at
+// its base's remote ref while the primary's own ref of that name holds
+// commits the remote one does not: history the remote has rewritten since,
+// as a force-push leaves a shared cache, or work never pushed. Add never
+// silently starts a slot on either: it takes the remote ref, which the
+// source's last fetch brought, and names both here. It warns of nothing when
+// base.LeftOut is 0, a local ref the remote one already holds.
+func WarnLocalBaseLeftOut(ctx context.Context, s Slot, base LocalBase) {
+	if base.LeftOut == 0 {
+		return
+	}
+	logctx.From(ctx).Warn(fmt.Sprintf("slot %s starts at %s (%s), not at %s (%s) of %s: %s holds %d commit(s) %s does not (history the remote rewrote, or work never pushed), which the slot does not have. Merge %s into the slot if it needs them, or point %s at %s in %s.",
+		s.Path, base.Start, strings.Join(ShortIDs(base.StartCommits), ", "), base.Local, strings.Join(ShortIDs(base.LocalCommits), ", "), s.Primary,
+		base.Local, base.LeftOut, base.Start, base.Local, base.Local, base.Start, s.Primary))
+}
+
+// ShortID is a commit id cut to the 12 characters jj shows by default.
+func ShortID(id string) string { return id[:min(len(id), 12)] }
+
+// ShortIDs cuts each of ids as ShortID does.
+func ShortIDs(ids []string) []string {
+	short := make([]string, len(ids))
+	for i, id := range ids {
+		short[i] = ShortID(id)
+	}
+	return short
+}
 
 // CheckedOutBranch is a branch a git worktree of a primary has checked out,
 // and where.
@@ -493,10 +537,15 @@ type Driver interface {
 	// without a branch, detached at the base; a clone of Slot.CloneURL at
 	// the base; or a jj workspace of Slot.Primary named Slot.Name, made in
 	// place on the bookmark Slot.Branch when it exists and at the base
-	// otherwise, creating no bookmark. configure, when not nil, runs on the
-	// new checkout before it reaches Slot.Path, so nothing there can use it
-	// unconfigured; a driver that cannot keep that promise refuses it. Add
-	// leaves nothing behind when it fails.
+	// otherwise, creating no bookmark. The base is the one Status counts
+	// against: Slot.BaseRef's remote counterpart when the primary has one,
+	// never the primary's own ref of that name, which only it moves and which
+	// can hold history the remote has since rewritten. When that own ref
+	// holds commits the start does not, Add warns (WarnLocalBaseLeftOut).
+	// configure, when not nil, runs on the new checkout before it reaches
+	// Slot.Path, so nothing there can use it unconfigured; a driver that
+	// cannot keep that promise refuses it. Add leaves nothing behind when it
+	// fails.
 	Add(ctx context.Context, s Slot, d Dest, configure func(ctx context.Context, checkout string) error) error
 	// Remove removes the checkout through d and drops whatever Slot.Primary
 	// keeps of it. For a git worktree that is `git worktree prune`, which

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ang-ee/angee-operator/internal/logctx"
 	"github.com/ang-ee/angee-operator/internal/vcs"
 )
 
@@ -373,7 +374,54 @@ func (d Driver) Add(ctx context.Context, s vcs.Slot, dest vcs.Dest, configure fu
 		}
 		return err
 	}
+	local, err := d.localBase(ctx, s)
+	if err != nil {
+		logctx.From(ctx).Warn(fmt.Sprintf("jj slot %s: could not compare its base with the local bookmark %s of %s: %v", s.Path, s.BaseRef, s.Primary, err))
+	}
+	vcs.WarnLocalBaseLeftOut(ctx, s, local)
 	return nil
+}
+
+// localBase reads, in the slot Add just made, the local bookmark of the
+// base's name beside the remote one the slot started at (startRevset), for
+// vcs.WarnLocalBaseLeftOut: the commits it holds that the remote one does
+// not. It leaves nothing out when the slot started elsewhere (on its
+// branch's bookmark, or on the local bookmark for want of a remote one), the
+// primary has no such local bookmark, or it points where the remote one
+// does. It reads the operation `jj workspace add` left, whose import of
+// git's refs brought the fetched base.
+func (d Driver) localBase(ctx context.Context, s vcs.Slot) (vcs.LocalBase, error) {
+	remote := baseRemote(s.BaseRemote)
+	if remote == gitRemote {
+		return vcs.LocalBase{}, nil
+	}
+	op, err := d.latestOperation(ctx, s.Path)
+	if err != nil {
+		return vcs.LocalBase{}, err
+	}
+	marks, err := d.bookmarks(ctx, s.Path, op.ID, s.Branch, s.BaseRef)
+	if err != nil {
+		return vcs.LocalBase{}, err
+	}
+	if s.Branch != "" && hasBookmark(marks, s.Branch, "") {
+		return vcs.LocalBase{}, nil
+	}
+	start, onRemote := findBookmark(marks, s.BaseRef, remote)
+	local, isLocal := findBookmark(marks, s.BaseRef, "")
+	if !onRemote || !isLocal || slices.Equal(start.commits(), local.commits()) {
+		return vcs.LocalBase{}, nil
+	}
+	leftOut, err := d.count(ctx, s.Path, op.ID, remoteBookmark(s.BaseRef, remote).to(localBookmark(s.BaseRef)))
+	if err != nil {
+		return vcs.LocalBase{}, err
+	}
+	return vcs.LocalBase{
+		Start:        s.BaseRef + "@" + remote,
+		StartCommits: start.commits(),
+		Local:        s.BaseRef,
+		LocalCommits: local.commits(),
+		LeftOut:      leftOut,
+	}, nil
 }
 
 // dropStaleRegistration drops the git worktree registration git still keeps

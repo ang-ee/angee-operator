@@ -691,11 +691,13 @@ remote branch or tag holds. A `clone` source, like a source cache, is a
 repository of its own whose branches go with it, so without an upstream, or
 on a detached HEAD, it counts every commit that no remote branch or tag holds
 (git keeps fetched tags with local ones). Only commits reachable from the
-checked-out commit are counted, not other local branches or a stash. After
-`sync-base`, a source can therefore be `ahead` of its local base and still
-`pushed`. The `ahead`, `behind` and `diverged` states count against the
-source's upstream, else its base ref, or its remote counterpart when the
-cache has no local `<ref>`.
+checked-out commit are counted, not other local branches or a stash. The
+`ahead`, `behind` and `diverged` states count against the source's
+upstream, else the base `sync-base` brings in: the base ref's remote
+counterpart, or the base ref as the cache has it when no remote has it (a
+tag, a commit, a branch only the cache holds). A slot is cut there too (see
+*The base* under [Remotes](./manifest.md#remotes)), so a slot just cut or
+synced reads clean, whatever the cache's own `<ref>` holds.
 
 ### Repairing missing source slots
 
