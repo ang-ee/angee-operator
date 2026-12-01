@@ -416,7 +416,7 @@ func TestRecordedStackTemplateRefResolvesToTheSameTemplate(t *testing.T) {
 			if tc.local != "" {
 				writeChainTemplate(t, local, chainHostCopier, nil)
 			}
-			if got := recordedStackTemplateRef(tc.source, tc.given, stackRoot, false); got != tc.want {
+			if got, _ := recordedStackTemplateRef(tc.source, tc.given, stackRoot, false); got != tc.want {
 				t.Fatalf("recordedStackTemplateRef(%q) = %q, want %q", tc.given, got, tc.want)
 			}
 		})

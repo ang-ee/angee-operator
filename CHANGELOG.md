@@ -46,7 +46,9 @@ latest tag.
   a local template would answer the unpinned name from the stack's root; a
   local template by its name only when the name resolves from the stack's
   root to the same directory (through its `templates` link, say), and
-  otherwise by its absolute path; an absolute path as given. `stack update
+  otherwise by its absolute path; an absolute path as given. A ref that
+  does not resolve back, from the stack's root, to the template init
+  rendered is replaced by that template's absolute path. `stack update
   --template` re-renders exactly that, its chain with it, from the
   outermost template's answers, keeps recording it, and reports
   `~ template` when it changes. So a stack made from
@@ -90,7 +92,10 @@ latest tag.
   repository, whatever ref names it (a `<repo>//<path>`, a registry name, a
   GitHub URL, at the top or in a chain), must lie inside its checkout,
   symlinks resolved, so a template path that is a symlink out of the
-  repository is refused. Local templates keep their `..` refs.
+  repository is refused. One init or update fetches each repository and
+  ref once, so a server cannot answer a later fetch of the same chain with
+  other content, and every such template is checked again just before the
+  render. Local templates keep their `..` refs.
 
 ### Fixed
 

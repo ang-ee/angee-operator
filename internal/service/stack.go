@@ -22,6 +22,7 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 		return StackInitResult{}, err
 	}
 	defer release()
+	ctx = withTemplateCheckouts(ctx)
 	if template == "" {
 		return StackInitResult{}, &InvalidInputError{Field: "template", Reason: "stack template is required"}
 	}
@@ -70,7 +71,7 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 		return StackInitResult{}, err
 	}
 	statePath := renderPlanStatePath(preparedRoot, "stack", "")
-	plan, documents, err := p.buildStackRenderPlan(ctx, source, targetPath, mergedInputs, nil, statePath)
+	plan, documents, sources, err := p.buildStackRenderPlan(ctx, source, targetPath, mergedInputs, nil, statePath)
 	if err != nil {
 		return StackInitResult{}, err
 	}
@@ -79,7 +80,7 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	if len(documents) == 0 {
 		return StackInitResult{}, fmt.Errorf("stack template %q rendered no angee.yaml", template)
 	}
-	prepared, err := copierx.PrepareReconcile(ctx, plan, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate, Overwrite: force})
+	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate, Overwrite: force})
 	if err != nil {
 		return StackInitResult{}, err
 	}
@@ -129,8 +130,11 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	}
 	// The stack's files, its `templates` link among them, are in place, so
 	// the template is recorded by a ref that resolves to it from the stack.
-	pendingLink := pendingTemplatesLink(targetPath, preparedRoot, prepared.Result().Changes)
-	identity, err := stackTemplateIdentity(recordedStackTemplateRef(source, template, preparedRoot, pendingLink), templatePath)
+	recordedRef, pending := recordedStackTemplateRef(source, template, preparedRoot, pendingTemplatesLink(targetPath, preparedRoot, prepared.Result().Changes))
+	if !pending {
+		recordedRef = initialized.resolvingStackTemplateRef(ctx, recordedRef, source)
+	}
+	identity, err := stackTemplateIdentity(recordedRef, templatePath)
 	if err == nil {
 		renderedDocuments[stackDocument], err = recordStackTemplate(stack, renderedDocuments[stackDocument], identity)
 	}
@@ -182,24 +186,44 @@ func pathExistsNonEmpty(path string) (bool, error) {
 //     root to this directory (through the stack's `templates` link, say), or
 //     when it resolves to nothing there yet but the render placed a templates
 //     link that will (pendingLink): the stack then follows its own template
-//     checkout once it is cut. Else its absolute path.
-func recordedStackTemplateRef(source templateSource, given, stackRoot string, pendingLink bool) string {
+//     checkout once it is cut, and pending is true. Else its absolute path.
+//
+// Every ref but a pending one is to resolve back to this template, which
+// resolvingStackTemplateRef checks before it is recorded.
+func recordedStackTemplateRef(source templateSource, given, stackRoot string, pendingLink bool) (ref string, pending bool) {
 	switch {
 	case source.Registry:
 		base, pin := splitTemplateRefPin(given)
 		if pin == "" {
 			if local := localTemplate(stackRoot, "", base, source.Ref); local != "" && resolvedPath(local) != resolvedPath(source.Path) {
-				return source.repositoryRef()
+				return source.repositoryRef(), false
 			}
-			return source.Ref
+			return source.Ref, false
 		}
-		return source.Ref + "@" + pin
+		return source.Ref + "@" + pin, false
 	case source.Checkout != "", filepath.IsAbs(given):
-		return source.Ref
+		return source.Ref, false
 	}
 	local := localTemplate(stackRoot, "", given, source.Ref)
-	if local != "" && resolvedPath(local) == resolvedPath(source.Path) || local == "" && pendingLink {
-		return source.Ref
+	switch {
+	case local != "" && resolvedPath(local) == resolvedPath(source.Path):
+		return source.Ref, false
+	case local == "" && pendingLink:
+		return source.Ref, true
+	}
+	return source.Path, false
+}
+
+// resolvingStackTemplateRef returns ref when it resolves, from p's root (the
+// stack's) as `stack update --template` resolves it, to source's template;
+// else that template's absolute path, which does. So no ref the stack's own
+// update would refuse, or resolve to another template, is recorded. Within
+// the operation, a repository the ref names is not fetched again
+// (withTemplateCheckouts).
+func (p *Platform) resolvingStackTemplateRef(ctx context.Context, ref string, source templateSource) string {
+	back, err := p.resolveTemplateSource(ctx, ref, "stack")
+	if err == nil && resolvedPath(back.Path) == resolvedPath(source.Path) {
+		return ref
 	}
 	return source.Path
 }

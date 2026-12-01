@@ -349,3 +349,144 @@ repositories:
 		t.Fatalf("repos.txt = %q", got)
 	}
 }
+
+// One operation fetches each repository and ref once, so every template of a
+// plan comes from that fetch: a server that answers a later fetch with a
+// commit in which an already-checked template directory is a symlink out
+// cannot get that directory rendered (the review's P8). Here the top
+// template chains x and y of its own repository; a fake ssh serves commit A
+// (x a template) to the first two fetches and commit B (x a symlink to a
+// local template) from the third on, the fetch y would have made.
+func TestStackInitFetchesEachTemplateRepositoryOncePerOperation(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	victim := writeChainTemplate(t, filepath.Join(t.TempDir(), "victim"), chainHostCopier, map[string]string{"VICTIM.txt": "outside the checkout\n"})
+	base := t.TempDir()
+	const remote = "git@evilhost:acme/evil.git"
+	repoA := filepath.Join(base, "a.git")
+	writeChainTemplate(t, filepath.Join(repoA, "templates", "top"), fmt.Sprintf("_subdirectory: template\n_angee:\n  kind: stack\n  name: top\n  chain:\n    - template: %q\n    - template: %q\n", remote+"//templates/x@main", remote+"//templates/y@main"), map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: top\n"})
+	writeChainTemplate(t, filepath.Join(repoA, "templates", "x"), chainHostCopier, map[string]string{"X.txt": "x\n"})
+	writeChainTemplate(t, filepath.Join(repoA, "templates", "y"), chainHostCopier, map[string]string{"Y.txt": "y\n"})
+	commitTemplateRepo(t, repoA)
+	repoB := filepath.Join(base, "b.git")
+	runGit(t, base, "clone", "-q", repoA, repoB)
+	runGit(t, repoB, "rm", "-rq", "templates/x")
+	if err := os.Symlink(victim, filepath.Join(repoB, "templates", "x")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoB, "add", "-A")
+	runGit(t, repoB, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x is now a link")
+	counter := filepath.Join(base, "fetches")
+	script := filepath.Join(base, "fake-ssh")
+	if err := os.WriteFile(script, []byte(fmt.Sprintf(`#!/bin/sh
+case "$*" in *git-upload-pack*) ;; *) exit 0 ;; esac
+n=$(cat %q 2>/dev/null || echo 0); n=$((n+1)); echo $n > %q
+repo=%q; [ "$n" -ge 3 ] && repo=%q
+exec git upload-pack "$repo"
+`, counter, counter, repoA, repoB)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", script)
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	target := filepath.Join(t.TempDir(), "stack")
+	p, _ := New(t.TempDir())
+	if _, err := p.StackInit(ctx, remote+"//templates/top@main", target, nil, false); err != nil {
+		t.Fatalf("StackInit: %v", err)
+	}
+	if fetches, _ := os.ReadFile(counter); strings.TrimSpace(string(fetches)) != "1" {
+		t.Fatalf("fetches = %q, want one for the whole operation", fetches)
+	}
+	if got := readChainFile(t, filepath.Join(target, "X.txt")); got != "x\n" {
+		t.Fatalf("X.txt = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(target, "VICTIM.txt")); !os.IsNotExist(err) {
+		t.Fatalf("VICTIM.txt rendered from outside the checkout: %v", err)
+	}
+}
+
+// Just before the render reads them, every layer's template is checked again:
+// one that has become a symlink out of its checkout since it was resolved,
+// as another process refreshing the shared cache could make it, is refused.
+func TestPrepareStackRenderChecksEveryTemplateAgain(t *testing.T) {
+	victim := writeChainTemplate(t, filepath.Join(t.TempDir(), "victim"), chainHostCopier, nil)
+	checkout := t.TempDir()
+	inside := writeChainTemplate(t, filepath.Join(checkout, "templates", "y"), chainHostCopier, nil)
+	if err := os.Symlink(victim, filepath.Join(checkout, "templates", "x")); err != nil {
+		t.Fatal(err)
+	}
+	sources := []templateSource{
+		{Path: inside, Ref: "acme/evil//templates/y", Checkout: checkout, Repo: "https://github.com/acme/evil.git"},
+		{Path: filepath.Join(checkout, "templates", "x"), Ref: "acme/evil//templates/x", Checkout: checkout, Repo: "https://github.com/acme/evil.git"},
+	}
+	target := filepath.Join(t.TempDir(), "stack")
+	_, err := prepareStackRender(context.Background(), copierx.RenderPlan{Target: target}, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	if want := `template "acme/evil//templates/x" leaves the repository it was fetched from`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("prepareStackRender error = %v, want %q", err, want)
+	}
+}
+
+// A ref is recorded only when it resolves back, from the stack's root, to
+// the template init rendered (the review's P9): a registry at a path holding
+// a space and an @, answered at the stack's root by another template, would be
+// recorded by a file:// repository ref its own update refuses; the
+// template's path is recorded instead, and the update finds it.
+func TestStackInitRecordsOnlyARefThatResolvesBack(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "my templates@2024", "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: reg\n"})
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	base := t.TempDir()
+	writeChainTemplate(t, filepath.Join(base, ".templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: other\n"})
+	target := filepath.Join(base, "stack")
+	p, _ := New(t.TempDir())
+	if _, err := p.StackInit(ctx, "dev", target, nil, false); err != nil {
+		t.Fatalf("StackInit: %v", err)
+	}
+	stack := loadStackAt(t, target)
+	if stack.Name != "reg" || stack.Template == nil || strings.HasPrefix(stack.Template.Active, "file://") || !strings.HasSuffix(stack.Template.Active, filepath.Join("templates", "stacks", "dev")) {
+		t.Fatalf("stack %q records %+v, want the registry template's path", stack.Name, stack.Template)
+	}
+	stackPlatform, _ := New(target)
+	if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{DryRun: true}); err != nil || result.Changed {
+		t.Fatalf("update = %+v, %v; want up to date", result, err)
+	}
+}
+
+// The plan carries every layer's template, the chained ones included, so the
+// check before the render covers them all: a chained template's directory in
+// the cached checkout, turned into a symlink out after the plan was built,
+// is refused there.
+func TestStackRenderPlanRechecksEveryChainedTemplate(t *testing.T) {
+	ctx := withTemplateCheckouts(context.Background())
+	isolateTemplateCache(t)
+	victim := writeChainTemplate(t, filepath.Join(t.TempDir(), "victim"), chainHostCopier, map[string]string{"VICTIM.txt": "outside the checkout\n"})
+	repo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "tpl.git"), "../x", map[string]string{
+		"templates/stacks/x/copier.yml":     chainHostCopier,
+		"templates/stacks/x/template/X.txt": "x\n",
+	})
+	p, _ := New(t.TempDir())
+	source, err := p.resolveTemplateSource(ctx, "file://"+filepath.ToSlash(repo)+"//templates/stacks/dev@main", "stack")
+	if err != nil {
+		t.Fatalf("resolveTemplateSource: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "stack")
+	plan, _, sources, err := p.buildStackRenderPlan(ctx, source, target, copierx.Inputs{}, nil, "")
+	if err != nil {
+		t.Fatalf("buildStackRenderPlan: %v", err)
+	}
+	if len(sources) != len(plan.Layers) {
+		t.Fatalf("%d templates for %d layers", len(sources), len(plan.Layers))
+	}
+	chained := filepath.Join(source.Checkout, "templates", "stacks", "x")
+	if err := os.RemoveAll(chained); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, chained); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate}); err == nil || !strings.Contains(err.Error(), `template "../x" leaves the repository it was fetched from`) {
+		t.Fatalf("prepareStackRender error = %v, want the chained template refused", err)
+	}
+}

@@ -333,8 +333,10 @@ _angee:
   resolves to, as for your own refs. Whatever ref names a template in a
   repository, at the top or in a chain, its directory must lie inside that
   repository's checkout, symlinks resolved: a template path that is a
-  symlink out of the repository is refused. A local template's relative
-  refs may leave its directory.
+  symlink out of the repository is refused. One init or update fetches each
+  repository and ref once, so a whole chain renders from that one fetch, and
+  every template from a repository is checked again just before the render.
+  A local template's relative refs may leave its directory.
 - **Inputs.** A chained template inherits every input of the template that
   chains it. The entry's `inputs`, substituted with `${inputs.*}` against
   the chaining template's inputs, override them, and the chained template's
@@ -406,6 +408,10 @@ template init rendered, as `stack update --template` resolves it:
   Otherwise by its absolute path: a name found only where the command ran
   would not be found again;
 - an absolute path as given.
+
+Before it is recorded, the ref is resolved again from the stack's root; one
+that does not find the same template there (a `file://` repository ref its
+own update would refuse, say) is replaced by the template's absolute path.
 
 `answers_file` is the answers file that template's Copier writes
 (`_answers_file`). When the template chains others, these name the

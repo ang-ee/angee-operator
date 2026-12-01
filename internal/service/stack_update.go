@@ -57,6 +57,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err := ctx.Err(); err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
+	ctx = withTemplateCheckouts(ctx)
 	origin, err := p.resolveStackTemplateOrigin(ctx)
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
@@ -112,7 +113,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
-	plan, stackDocuments, err := p.buildStackRenderPlan(ctx, origin.Source, renderTarget, mergedInputs, recorded, renderPlanStatePath(p.root, "stack", ""))
+	plan, stackDocuments, sources, err := p.buildStackRenderPlan(ctx, origin.Source, renderTarget, mergedInputs, recorded, renderPlanStatePath(p.root, "stack", ""))
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
@@ -122,7 +123,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
-	prepared, err := copierx.PrepareReconcile(ctx, plan, copierx.ReconcileOptions{
+	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{
 		Mode: copierx.ReconcileUpdate, DryRun: opts.DryRun, Overwrite: opts.Overwrite, Skip: reconcileSkip,
 	})
 	if err != nil {

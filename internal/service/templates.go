@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	gitx "github.com/ang-ee/angee-operator/internal/git"
 	"github.com/ang-ee/angee-operator/internal/logctx"
@@ -158,9 +159,18 @@ func (p *Platform) resolveRemoteTemplate(ctx context.Context, ref, kind string) 
 
 // checkoutTemplateRepo clones or refreshes repoURL at pin, or its default
 // branch, into the user cache, and returns the checkout. One checkout serves
-// every template of a repository at a pin.
+// every template of a repository at a pin. Within an operation that carries
+// a memo (withTemplateCheckouts), each repository and pin is fetched once:
+// every later template of it, in a chain, its inputs and its files, reads
+// that one fetch, and a server cannot answer a later fetch with other content
+// after a template was checked (templateSource.confined).
 func (p *Platform) checkoutTemplateRepo(ctx context.Context, repoURL, pin string) (string, error) {
-	cacheRoot, err := templateCacheRoot(repoURL + "#" + pin)
+	key := repoURL + "#" + pin
+	memo, _ := ctx.Value(templateCheckoutsKey{}).(*templateCheckouts)
+	if repoDir, ok := memo.lookup(key); ok {
+		return repoDir, nil
+	}
+	cacheRoot, err := templateCacheRoot(key)
 	if err != nil {
 		return "", err
 	}
@@ -168,7 +178,45 @@ func (p *Platform) checkoutTemplateRepo(ctx context.Context, repoURL, pin string
 	if err := p.refreshTemplateRepo(ctx, repoURL, repoDir, pin); err != nil {
 		return "", err
 	}
+	memo.remember(key, repoDir)
 	return repoDir, nil
+}
+
+// templateCheckouts remembers, for one operation, the checkout each
+// repository and pin was fetched into (checkoutTemplateRepo).
+type templateCheckouts struct {
+	mu   sync.Mutex
+	dirs map[string]string
+}
+
+type templateCheckoutsKey struct{}
+
+// withTemplateCheckouts returns ctx carrying a memo of template checkouts for
+// the operation it starts, or ctx itself when it carries one already.
+func withTemplateCheckouts(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(templateCheckoutsKey{}).(*templateCheckouts); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, templateCheckoutsKey{}, &templateCheckouts{dirs: map[string]string{}})
+}
+
+func (m *templateCheckouts) lookup(key string) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dir, ok := m.dirs[key]
+	return dir, ok
+}
+
+func (m *templateCheckouts) remember(key, dir string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dirs[key] = dir
 }
 
 // refreshTemplateRepo clones repoURL into repoDir, or refreshes an existing
