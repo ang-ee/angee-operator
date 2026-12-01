@@ -6,6 +6,8 @@ latest tag.
 
 ## Unreleased
 
+## v0.29.1 — 2026-12-01
+
 ### Fixed
 
 - **A slot is cut at the base its source's fetch brought, not at the
