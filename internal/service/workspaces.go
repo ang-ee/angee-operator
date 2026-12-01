@@ -2784,14 +2784,18 @@ func (p *Platform) locateTemplateSource(ctx context.Context, ref, kind string) (
 }
 
 // templateKindRef is a template name with its kind spelled out: `dev` is
-// `stacks/dev` for kind stack. A name of another kind is refused.
+// `stacks/dev` for kind stack. A name of another kind is refused, and so is
+// one with a `..` element: a name is looked up below the template search
+// paths (localTemplate) and the registry checkout, and `stacks/../../x` would
+// climb out of them to any directory, which a template fetched from a
+// repository could then chain.
 func templateKindRef(ref, kind string) (string, error) {
 	family := kind + "s"
 	kindRef := ref
 	if !strings.Contains(ref, "/") {
 		kindRef = family + "/" + ref
 	}
-	if !strings.HasPrefix(kindRef, family+"/") {
+	if !strings.HasPrefix(kindRef, family+"/") || slices.Contains(strings.Split(filepath.ToSlash(kindRef), "/"), "..") {
 		return "", templateKindError(ref, kind)
 	}
 	return kindRef, nil

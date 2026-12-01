@@ -99,6 +99,25 @@ func TestStackInitConfinesARepositoryTemplatesChainToItsCheckout(t *testing.T) {
 			t.Fatalf("a refused ref rendered into its target: %v, %v", rendered, statErr)
 		}
 	})
+	t.Run("a name that climbs out of the search paths", func(t *testing.T) {
+		// stacks/../../sibling/victim misses inside the checkout, and below
+		// the stack root's .templates it would climb to <root>/sibling/victim.
+		root := t.TempDir()
+		writeChainTemplate(t, filepath.Join(root, "sibling", "victim"), chainHostCopier, map[string]string{"VICTIM.txt": "outside the checkout\n"})
+		chainRef := "stacks/../../sibling/victim"
+		repo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "evil.git"), chainRef, nil)
+		ref := "file://" + filepath.ToSlash(repo) + "//templates/stacks/dev@main"
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(root)
+		_, err := p.StackInit(ctx, ref, target, nil, false)
+		wantChain := "stack template chain " + ref + " -> " + chainRef + ": "
+		if want := fmt.Sprintf("template %q is not a stack template ref", chainRef); err == nil || !strings.Contains(err.Error(), wantChain) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("StackInit error = %v, want it to contain %q and %q", err, wantChain, want)
+		}
+		if rendered, statErr := pathExistsNonEmpty(target); rendered || statErr != nil {
+			t.Fatalf("a refused chain rendered into its target: %v, %v", rendered, statErr)
+		}
+	})
 	t.Run("a registry name whose path is a symlink out", func(t *testing.T) {
 		registry := filepath.Join(t.TempDir(), "registry")
 		if err := os.MkdirAll(filepath.Join(registry, "templates", "stacks"), 0o755); err != nil {

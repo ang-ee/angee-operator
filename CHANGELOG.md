@@ -88,7 +88,9 @@ latest tag.
 - **A template fetched from a repository is confined to it.** Its chain's
   relative refs may not leave its checkout, directly or through a symlink,
   and it may chain no local template by absolute path or `file://`
-  repository; the refusal names the chain. Every template fetched from a
+  repository, nor by a name that climbs out of the template search paths
+  (`stacks/../../x`, a `..` element, which no template name may hold); the
+  refusal names the chain. Every template fetched from a
   repository, whatever ref names it (a `<repo>//<path>`, a registry name, a
   GitHub URL, at the top or in a chain), must lie inside its checkout,
   symlinks resolved, so a template path that is a symlink out of the

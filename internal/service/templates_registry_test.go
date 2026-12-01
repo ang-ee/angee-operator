@@ -193,6 +193,8 @@ func TestResolveTemplateKindMismatchNamesAcceptedForms(t *testing.T) {
 		"workspaces/dev-pr",                            // another kind's name
 		"workspaces/dev-pr@main",                       // pinned: checked by the registry resolver
 		"./templates/stacks/dev",                       // a relative path is not a ref
+		"stacks/../../elsewhere/dev",                   // nor a name that climbs out of the search paths
+		"stacks/../stacks/dev@main",                    // pinned: checked by the registry resolver
 		"gh:ang-ee/angee-django//templates/stacks/dev", // the guess from #54
 	} {
 		_, _, err := platform.resolveTemplate(context.Background(), ref, "stack")

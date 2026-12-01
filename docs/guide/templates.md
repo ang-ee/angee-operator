@@ -97,7 +97,9 @@ is read the same way: an `owner/name`, an ssh remote such as
 no `@<ref>`, or an absolute local path, taken as written.
 
 A relative path such as `./templates/stacks/dev` is not a template
-reference: name the template (`stacks/dev`) or pass an absolute path. An
+reference: name the template (`stacks/dev`) or pass an absolute path. A name
+may not hold a `..` element (`stacks/../x`), which would climb out of the
+search paths. An
 `@<ref>` pin cannot contain `/`; for a branch such as `feature/x`, use a
 GitHub URL with `?ref=feature/x`. A reference that matches none of these
 forms, or names another kind, fails with a message listing them.
@@ -330,7 +332,8 @@ _angee:
   a GitHub URL) is confined to it: a relative ref that leaves its checkout,
   directly or through a symlink, is refused, and so is an absolute path or a
   `file://` repository. What it reaches on the machine is what a name
-  resolves to, as for your own refs. Whatever ref names a template in a
+  resolves to, as for your own refs, and a name cannot climb out of the
+  search paths with `..`. Whatever ref names a template in a
   repository, at the top or in a chain, its directory must lie inside that
   repository's checkout, symlinks resolved: a template path that is a
   symlink out of the repository is refused. One init or update fetches each
