@@ -109,21 +109,36 @@ func (source templateSource) confined() error {
 	return fmt.Errorf("template %q leaves the repository it was fetched from", source.Ref)
 }
 
-// identity is what tells two templates apart when a chain is walked
-// (stackChainExpansion): for a template fetched from a repository, that
-// repository whatever its transport or spelling (repositoryKey) and the
-// template's path in it, whatever the ref; for a local one, its directory
-// with symlinks resolved.
-func (source templateSource) identity() string {
+// templateIdentity tells two templates apart (templateSource.identity).
+type templateIdentity struct {
+	// repository is the repository's key (repositoryKey), "" for a local
+	// template.
+	repository string
+	// path is the template's path in the repository, or a local template's
+	// directory with symlinks resolved.
+	path string
+	// pin is the ref the repository is checked out at, "" for its default
+	// branch.
+	pin string
+}
+
+// identity is what tells two templates apart, when a chain is walked
+// (stackChainExpansion) and when a stack's ref is resolved back to the
+// template init rendered (resolvingStackTemplateRef): for a template fetched
+// from a repository, that repository whatever its transport or spelling
+// (repositoryKey), the template's path in it and the ref it is checked out
+// at; for a local one, its directory with symlinks resolved. The same path
+// at another ref is another template, whose files and chain may differ.
+func (source templateSource) identity() templateIdentity {
 	path := resolvedPath(source.Path)
 	if source.Checkout == "" {
-		return path
+		return templateIdentity{path: path}
 	}
 	subpath, err := filepath.Rel(resolvedPath(source.Checkout), path)
 	if err != nil {
-		return path
+		return templateIdentity{path: path}
 	}
-	return repositoryKey(source.Repo) + "//" + filepath.ToSlash(subpath)
+	return templateIdentity{repository: repositoryKey(source.Repo), path: filepath.ToSlash(subpath), pin: source.Pin}
 }
 
 // resolvedPath is path with its symlinks resolved, or cleaned when it cannot
@@ -222,14 +237,33 @@ func (m *templateCheckouts) remember(key, dir string) {
 	m.dirs[key] = dir
 }
 
+// templateCheckoutNoun names a template checkout in the messages of its
+// lock (withCheckoutLock).
+const templateCheckoutNoun = "template checkout"
+
 // refreshTemplateRepo clones repoURL into repoDir, or refreshes an existing
 // clone, leaving the worktree detached at ref. A branch ref tracks its remote
 // (`origin/<ref>`) and the empty ref tracks the remote default branch, so a
 // moving ref never serves a stale cache; a tag or SHA detaches at it verbatim.
+//
+// The checkout is shared by every angee process of the user, so the refresh
+// holds its lock (withCheckoutLock), as a render from it does
+// (prepareTemplateRender): another process's refresh never moves the files a
+// render is reading, nor lands between a render's containment check and its
+// read.
 func (p *Platform) refreshTemplateRepo(ctx context.Context, repoURL, repoDir, ref string) (retErr error) {
 	redactedURL := logctx.RedactURL(repoURL)
 	finish := logctx.Step(ctx, "refreshing template registry", slog.String("url", redactedURL))
 	defer func() { finish(retErr) }()
+	return withCheckoutLock(ctx, repoDir, templateCheckoutNoun, func() error {
+		return p.fetchTemplateRepo(ctx, repoURL, repoDir, ref)
+	})
+}
+
+// fetchTemplateRepo is refreshTemplateRepo's fetch or clone, under the
+// checkout's lock.
+func (p *Platform) fetchTemplateRepo(ctx context.Context, repoURL, repoDir, ref string) error {
+	redactedURL := logctx.RedactURL(repoURL)
 	return gitx.RunNetworkOperation(ctx, "template registry refresh "+redactedURL, repoDir, func(timeoutCtx context.Context) error {
 		client := p.gitClient()
 		if _, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil {

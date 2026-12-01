@@ -340,6 +340,17 @@ _angee:
   repository and ref once, so a whole chain renders from that one fetch, and
   every template from a repository is checked again just before the render.
   A local template's relative refs may leave its directory.
+
+  A template's checkout in the user cache is shared by every angee process
+  of the user, so its refresh, and each render from it (a stack's, a
+  workspace's or a service's), holds a lock beside it, `.repo.angee.lock`.
+  Another process's refresh cannot land between the check and the render,
+  nor move files a render is reading; a wait for that lock warns, and
+  `ANGEE_LOCK_TIMEOUT` bounds it. Between a command's own fetch and its
+  render, another process may still refresh the checkout to a newer commit
+  of the same moving ref (a branch, not a tag or a commit), which the render
+  then reads whole, checked. The input form reads a template's questions
+  without the lock.
 - **Inputs.** A chained template inherits every input of the template that
   chains it. The entry's `inputs`, substituted with `${inputs.*}` against
   the chaining template's inputs, override them, and the chained template's
@@ -353,8 +364,12 @@ _angee:
   the error names the chain once. A local template is the same template as
   another when their directories are, symlinks resolved; a template from a
   repository when the repository is, in any spelling or transport
-  (`acme/shop`, `git@github.com:acme/shop.git`), at any ref, and the path in
-  it is.
+  (`acme/shop`, `git@github.com:acme/shop.git`), and so are the path in it
+  and the ref. The same path at another ref is another template, whose files
+  and chain may differ, so `stacks/dev@v2` may chain `stacks/dev@v1`. Two
+  spellings of one ref, such as `@main` and no ref on a repository whose
+  default branch is `main`, are two refs: a chain through both is refused
+  once one of them comes round again.
 - **Where each renders.** `chain_root`, and an entry's `root`, place a
   chained template below the directory the template chaining it renders
   into, at every level.

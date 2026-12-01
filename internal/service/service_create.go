@@ -107,10 +107,11 @@ func (p *Platform) serviceCreateLocked(ctx context.Context, req api.ServiceCreat
 	if !ok {
 		return api.ServiceState{}, &NotFoundError{Kind: "workspace", Name: req.Workspace}
 	}
-	templatePath, _, err := p.resolveTemplate(ctx, req.Template, "service")
+	template, err := p.resolveTemplateSource(ctx, req.Template, "service")
 	if err != nil {
 		return api.ServiceState{}, err
 	}
+	templatePath := template.Path
 	metadata, err := copierx.ValidateMetadata(templatePath, "service")
 	if err != nil {
 		return api.ServiceState{}, err
@@ -166,11 +167,11 @@ func (p *Platform) serviceCreateLocked(ctx context.Context, req api.ServiceCreat
 
 	buildContext := filepath.Join(p.root, "services", serviceName)
 	statePath := renderPlanStatePath(p.root, "services", serviceName)
-	prepared, err := copierx.PrepareReconcile(ctx, copierx.RenderPlan{
+	prepared, err := prepareTemplateRender(ctx, copierx.RenderPlan{
 		Target: buildContext, TargetRoot: p.root, StateRoot: p.root, StatePath: statePath,
 		Layers:    []copierx.RenderLayer{{Name: "service", Template: templatePath, Inputs: renderInputs, Context: serviceRenderContext(req.Workspace)}},
 		Documents: []string{"service.yaml"},
-	}, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	}, []templateSource{template}, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
 	if err != nil {
 		return api.ServiceState{}, fmt.Errorf("render service template: %w", err)
 	}

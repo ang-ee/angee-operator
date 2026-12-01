@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ang-ee/angee-operator/api"
 	"github.com/ang-ee/angee-operator/internal/copierx"
+	"github.com/ang-ee/angee-operator/internal/fslock"
+	"github.com/ang-ee/angee-operator/internal/vcs"
+	"github.com/ang-ee/angee-operator/internal/vcs/gitdriver"
 )
 
 // writeTemplateRepository writes a git repository at dir holding a stacks/dev
@@ -297,26 +302,55 @@ func TestTemplateRefsRefusePlaintextTransports(t *testing.T) {
 }
 
 // One repository is one template key whatever its transport or spelling, so a
-// template that chains itself by another spelling is a cycle at once, not
-// after a clone per level up to the depth limit.
+// template that chains itself at the same ref by another spelling is a cycle
+// at once, with the one fetch, not after a clone per level up to the depth
+// limit. Two spellings of one ref, a pin and the default branch, are two
+// refs: that cycle is refused when one of them comes round again, a level
+// later, with one fetch per spelling.
 func TestRenderStackChainKeysARepositoryWhateverItsSpelling(t *testing.T) {
 	ctx := context.Background()
-	isolateTemplateCache(t)
-	base := t.TempDir()
-	for _, transport := range []string{"https", "ssh"} {
-		writeTemplateRepository(t, filepath.Join(base, transport, "framework.git"), "git@github.com:acme/framework.git//templates/stacks/dev", nil)
-	}
-	t.Setenv("GIT_CONFIG_COUNT", "2")
-	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+filepath.ToSlash(filepath.Join(base, "https"))+"/.insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
-	t.Setenv("GIT_CONFIG_KEY_1", "url.file://"+filepath.ToSlash(filepath.Join(base, "ssh"))+"/.insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_1", "git@github.com:acme/")
 	const ref = "acme/framework//templates/stacks/dev@main"
-	p, _ := New(t.TempDir())
-	_, err := p.StackInit(ctx, ref, filepath.Join(t.TempDir(), "stack"), nil, false)
-	want := "stack template chain " + ref + ` -> git@github.com:acme/framework.git//templates/stacks/dev: reaches "git@github.com:acme/framework.git//templates/stacks/dev" again`
-	if err == nil || strings.TrimPrefix(err.Error(), "Stack init: ") != want {
-		t.Fatalf("StackInit error = %v, want %q", err, want)
+	for _, tc := range []struct {
+		name, chainRef, want string
+		checkouts            int
+	}{
+		{
+			name:      "same ref",
+			chainRef:  "git@github.com:acme/framework.git//templates/stacks/dev@main",
+			want:      ref + ` -> git@github.com:acme/framework.git//templates/stacks/dev@main: reaches "git@github.com:acme/framework.git//templates/stacks/dev@main" again`,
+			checkouts: 1,
+		},
+		{
+			name:      "the default branch",
+			chainRef:  "git@github.com:acme/framework.git//templates/stacks/dev",
+			want:      ref + ` -> git@github.com:acme/framework.git//templates/stacks/dev -> git@github.com:acme/framework.git//templates/stacks/dev: reaches "git@github.com:acme/framework.git//templates/stacks/dev" again`,
+			checkouts: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTemplateCache(t)
+			base := t.TempDir()
+			for _, transport := range []string{"https", "ssh"} {
+				writeTemplateRepository(t, filepath.Join(base, transport, "framework.git"), tc.chainRef, nil)
+			}
+			t.Setenv("GIT_CONFIG_COUNT", "2")
+			t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+filepath.ToSlash(filepath.Join(base, "https"))+"/.insteadOf")
+			t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
+			t.Setenv("GIT_CONFIG_KEY_1", "url.file://"+filepath.ToSlash(filepath.Join(base, "ssh"))+"/.insteadOf")
+			t.Setenv("GIT_CONFIG_VALUE_1", "git@github.com:acme/")
+			p, _ := New(t.TempDir())
+			_, err := p.StackInit(ctx, ref, filepath.Join(t.TempDir(), "stack"), nil, false)
+			if want := "stack template chain " + tc.want; err == nil || strings.TrimPrefix(err.Error(), "Stack init: ") != want {
+				t.Fatalf("StackInit error = %v, want %q", err, want)
+			}
+			cache, err := os.UserCacheDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if checkouts, _ := filepath.Glob(filepath.Join(cache, "angee", "templates", "*")); len(checkouts) != tc.checkouts {
+				t.Fatalf("the init made %d template checkouts, want %d: %v", len(checkouts), tc.checkouts, checkouts)
+			}
+		})
 	}
 	for _, pair := range [][2]string{
 		{"https://github.com/acme/framework.git", "git@github.com:acme/framework.git"},
@@ -428,7 +462,7 @@ exec git upload-pack "$repo"
 // Just before the render reads them, every layer's template is checked again:
 // one that has become a symlink out of its checkout since it was resolved,
 // as another process refreshing the shared cache could make it, is refused.
-func TestPrepareStackRenderChecksEveryTemplateAgain(t *testing.T) {
+func TestPrepareTemplateRenderChecksEveryTemplateAgain(t *testing.T) {
 	victim := writeChainTemplate(t, filepath.Join(t.TempDir(), "victim"), chainHostCopier, nil)
 	checkout := t.TempDir()
 	inside := writeChainTemplate(t, filepath.Join(checkout, "templates", "y"), chainHostCopier, nil)
@@ -440,9 +474,66 @@ func TestPrepareStackRenderChecksEveryTemplateAgain(t *testing.T) {
 		{Path: filepath.Join(checkout, "templates", "x"), Ref: "acme/evil//templates/x", Checkout: checkout, Repo: "https://github.com/acme/evil.git"},
 	}
 	target := filepath.Join(t.TempDir(), "stack")
-	_, err := prepareStackRender(context.Background(), copierx.RenderPlan{Target: target}, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	_, err := prepareTemplateRender(context.Background(), copierx.RenderPlan{Target: target}, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
 	if want := `template "acme/evil//templates/x" leaves the repository it was fetched from`; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("prepareStackRender error = %v, want %q", err, want)
+		t.Fatalf("prepareTemplateRender error = %v, want %q", err, want)
+	}
+}
+
+// A template checkout is shared by every angee process of the user, so its
+// refresh and every render from it hold its lock: while another process
+// holds it, neither runs, and with ANGEE_LOCK_TIMEOUT set each is refused as
+// a conflict naming the checkout, the render having checked and read
+// nothing. So no refresh lands between a render's containment check and its
+// read. Once the lock is free, both run.
+func TestTemplateCheckoutRefreshAndRenderTakeItsLock(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: reg\n"})
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	p, _ := New(t.TempDir())
+	source, err := p.resolveTemplateSource(ctx, "dev@main", "stack")
+	if err != nil || source.Checkout == "" {
+		t.Fatalf("resolveTemplateSource(dev@main) = %+v, %v; want a registry checkout", source, err)
+	}
+	target := filepath.Join(t.TempDir(), "stack")
+	plan := copierx.RenderPlan{Target: target, Layers: []copierx.RenderLayer{{Name: "stack", Template: source.Path}}, Documents: []string{"angee.yaml"}}
+	render := func() error {
+		prepared, err := prepareTemplateRender(ctx, plan, []templateSource{source}, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+		if err == nil {
+			_ = prepared.Close()
+		}
+		return err
+	}
+
+	lockPath, err := primaryLockPath(source.Checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := fslock.New(lockPath)
+	if err := holder.Lock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANGEE_LOCK_TIMEOUT", "100ms")
+	for name, run := range map[string]func() error{
+		"refresh": func() error { return p.refreshTemplateRepo(ctx, source.Repo, source.Checkout, source.Pin) },
+		"render":  render,
+	} {
+		var conflict *OperationError
+		if err := run(); !errors.As(err, &conflict) || conflict.Code != CodeConflict || !strings.Contains(err.Error(), "another angee process is changing template checkout "+source.Checkout) {
+			t.Errorf("%s while the checkout's lock is held: error = %v, want a conflict naming the checkout", name, err)
+		}
+	}
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.refreshTemplateRepo(ctx, source.Repo, source.Checkout, source.Pin); err != nil {
+		t.Errorf("refresh once the lock is free: %v", err)
+	}
+	if err := render(); err != nil {
+		t.Errorf("render once the lock is free: %v", err)
 	}
 }
 
@@ -507,8 +598,8 @@ func TestStackRenderPlanRechecksEveryChainedTemplate(t *testing.T) {
 	if err := os.Symlink(victim, chained); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate}); err == nil || !strings.Contains(err.Error(), `template "../x" leaves the repository it was fetched from`) {
-		t.Fatalf("prepareStackRender error = %v, want the chained template refused", err)
+	if _, err := prepareTemplateRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate}); err == nil || !strings.Contains(err.Error(), `template "../x" leaves the repository it was fetched from`) {
+		t.Fatalf("prepareTemplateRender error = %v, want the chained template refused", err)
 	}
 }
 
@@ -577,5 +668,147 @@ func TestResolvingStackTemplateRefComparesTemplatesNotDirectories(t *testing.T) 
 	other := "file://" + filepath.ToSlash(registry) + "//templates/stacks/other@main"
 	if got := p.resolvingStackTemplateRef(context.Background(), other, source); got != source.Path {
 		t.Fatalf("resolvingStackTemplateRef(%q) = %q, want the template's path", other, got)
+	}
+}
+
+// versionedTemplateRepository makes acme/framework, reached over https from
+// a local directory, a repository whose templates/stacks/dev differs at each
+// tag of versions: at tag v, it renders <v>.txt and chains chains[v], when
+// there is one. It returns the repository ref of that template.
+func versionedTemplateRepository(t *testing.T, versions []string, chains map[string]string) string {
+	t.Helper()
+	base := t.TempDir()
+	repo := filepath.Join(base, "framework.git")
+	dev := filepath.Join(repo, "templates", "stacks", "dev")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for i, version := range versions {
+		if err := os.RemoveAll(filepath.Join(dev, "template")); err != nil {
+			t.Fatal(err)
+		}
+		copierYML := "_subdirectory: template\n_angee:\n  kind: stack\n  name: dev\n"
+		if chained := chains[version]; chained != "" {
+			copierYML += fmt.Sprintf("  chain:\n    - template: %q\n", chained)
+		}
+		writeChainTemplate(t, dev, copierYML, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: " + version + "\n", version + ".txt": version + "\n"})
+		if i == 0 {
+			git("init", "-q", "-b", "main")
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", version)
+		git("tag", version)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+filepath.ToSlash(base)+"/.insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
+	return "acme/framework//templates/stacks/dev"
+}
+
+// A template's identity holds the ref it is checked out at: the same path at
+// another ref is another template, whose files and chain may differ, so a
+// chain may reach it. v2 chains v1 and renders after it. A chain that comes
+// round to a ref it is already inside is still refused, naming the chain.
+func TestStackChainReachesItsTemplateAtAnotherRef(t *testing.T) {
+	ctx := context.Background()
+	t.Run("another ref", func(t *testing.T) {
+		isolateTemplateCache(t)
+		ref := versionedTemplateRepository(t, []string{"v1", "v2"}, map[string]string{"v2": "acme/framework//templates/stacks/dev@v1"})
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(t.TempDir())
+		if _, err := p.StackInit(ctx, ref+"@v2", target, nil, false); err != nil {
+			t.Fatalf("StackInit(@v2 chaining @v1) error = %v", err)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			if got := readChainFile(t, filepath.Join(target, version+".txt")); got != version+"\n" {
+				t.Errorf("%s.txt = %q, want the %s layer's", version, got, version)
+			}
+		}
+		if stack := loadStackAt(t, target); stack.Name != "v2" {
+			t.Errorf("angee.yaml is %q's, want v2's, the template's own over its chain's", stack.Name)
+		}
+	})
+	t.Run("a cycle across refs", func(t *testing.T) {
+		isolateTemplateCache(t)
+		ref := versionedTemplateRepository(t, []string{"v1", "v2"}, map[string]string{
+			"v1": "acme/framework//templates/stacks/dev@v2",
+			"v2": "acme/framework//templates/stacks/dev@v1",
+		})
+		p, _ := New(t.TempDir())
+		_, err := p.StackInit(ctx, ref+"@v1", filepath.Join(t.TempDir(), "stack"), nil, false)
+		want := "stack template chain " + ref + "@v1 -> " + ref + "@v2 -> " + ref + `@v1: reaches "` + ref + `@v1" again`
+		if err == nil || strings.TrimPrefix(err.Error(), "Stack init: ") != want {
+			t.Fatalf("StackInit error = %v, want %q", err, want)
+		}
+	})
+}
+
+// beforeAdd runs before its driver adds a slot, as another process could act
+// while a create cuts its slots.
+type beforeAdd struct {
+	vcs.Driver
+	before func() error
+}
+
+func (d beforeAdd) Add(ctx context.Context, s vcs.Slot, dest vcs.Dest, configure func(context.Context, string) error) error {
+	if err := d.before(); err != nil {
+		return err
+	}
+	return d.Driver.Add(ctx, s, dest, configure)
+}
+
+// A workspace template fetched from a repository is checked again just
+// before the render, under its checkout's lock, as a stack template is: one
+// that has become a symlink out of its checkout since it was resolved (here
+// while the create cuts its slot, as another process refreshing the shared
+// cache could make it) is refused, and nothing of the workspace is rendered.
+func TestWorkspaceCreateChecksItsRepositoryTemplateAgainBeforeTheRender(t *testing.T) {
+	f := newGitSourceFixture(t, "")
+	isolateTemplateCache(t)
+	registry := filepath.Join(f.base, "registry")
+	workspaceTemplate := f.template("swapped", map[string]string{"app": f.app("mode: clone\nref: main\nsubpath: app")})
+	if err := os.MkdirAll(filepath.Join(registry, "templates", "workspaces"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(workspaceTemplate, filepath.Join(registry, "templates", "workspaces", "swapped")); err != nil {
+		t.Fatal(err)
+	}
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	victim := writeChainTemplate(t, filepath.Join(f.base, "victim"), "_subdirectory: template\n_angee:\n  kind: workspace\n  name: swapped\n", map[string]string{"VICTIM.txt": "outside the checkout\n"})
+
+	var swapped string
+	git := gitdriver.New(f.platform.gitClient())
+	f.platform.slotDrivers = func(vcs.Slot) vcs.Driver {
+		return beforeAdd{Driver: git, before: func() error {
+			cache, err := os.UserCacheDir()
+			if err != nil {
+				return err
+			}
+			checkouts, _ := filepath.Glob(filepath.Join(cache, "angee", "templates", "*", "repo"))
+			if len(checkouts) != 1 {
+				return fmt.Errorf("template checkouts = %q, want one", checkouts)
+			}
+			swapped = filepath.Join(checkouts[0], "templates", "workspaces", "swapped")
+			if err := os.RemoveAll(swapped); err != nil {
+				return err
+			}
+			return os.Symlink(victim, swapped)
+		}}
+	}
+	_, err := f.platform.WorkspaceCreate(context.Background(), api.WorkspaceCreateRequest{Template: "swapped@main", Name: "feature-a"})
+	if want := `template "workspaces/swapped" leaves the repository it was fetched from`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("WorkspaceCreate() error = %v, want %q", err, want)
+	}
+	if swapped == "" {
+		t.Fatal("the slot was never cut, so the template was not swapped before the render")
+	}
+	if pathExists(t, filepath.Join(f.workspace("feature-a"), "VICTIM.txt")) {
+		t.Error("the create rendered the template outside the checkout")
 	}
 }

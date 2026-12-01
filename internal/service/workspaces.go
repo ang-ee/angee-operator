@@ -110,10 +110,11 @@ func (p *Platform) WorkspaceCreate(ctx context.Context, req api.WorkspaceCreateR
 	if stack == nil {
 		stack = p.EmptyStack(defaultWorkspaceStackName(p.root))
 	}
-	templatePath, templateRef, err := p.resolveTemplate(ctx, req.Template, "workspace")
+	template, err := p.resolveTemplateSource(ctx, req.Template, "workspace")
 	if err != nil {
 		return api.WorkspaceRef{}, err
 	}
+	templatePath, templateRef := template.Path, template.Ref
 	metadata, err := validateWorkspaceTemplate(templatePath, templateRef)
 	if err != nil {
 		return api.WorkspaceRef{}, err
@@ -212,7 +213,7 @@ func (p *Platform) WorkspaceCreate(ctx context.Context, req api.WorkspaceCreateR
 		return api.WorkspaceRef{}, err
 	}
 	defer func() { _ = renderPlan.Close() }()
-	prepared, err := copierx.PrepareReconcile(ctx, renderPlan.Plan, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	prepared, err := prepareTemplateRender(ctx, renderPlan.Plan, []templateSource{template}, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
 	finishRendering(err)
 	if err != nil {
 		return api.WorkspaceRef{}, err
@@ -841,10 +842,11 @@ func (p *Platform) WorkspaceUpdate(ctx context.Context, name string, req api.Wor
 	if err := refuseRecordedWorkspaceChain(name, workspace); err != nil {
 		return api.WorkspaceRef{}, err
 	}
-	templatePath, templateRef, err := p.resolveTemplate(ctx, workspace.Template, "workspace")
+	template, err := p.resolveTemplateSource(ctx, workspace.Template, "workspace")
 	if err != nil {
 		return api.WorkspaceRef{}, err
 	}
+	templatePath, templateRef := template.Path, template.Ref
 	metadata, err := validateWorkspaceTemplate(templatePath, templateRef)
 	if err != nil {
 		return api.WorkspaceRef{}, err
@@ -882,7 +884,7 @@ func (p *Platform) WorkspaceUpdate(ctx context.Context, name string, req api.Wor
 		return api.WorkspaceRef{}, err
 	}
 	defer func() { _ = renderPlan.Close() }()
-	prepared, err := copierx.PrepareReconcile(ctx, renderPlan.Plan, copierx.ReconcileOptions{
+	prepared, err := prepareTemplateRender(ctx, renderPlan.Plan, []templateSource{template}, copierx.ReconcileOptions{
 		Mode: copierx.ReconcileUpdate, Overwrite: req.Overwrite,
 	})
 	if err != nil {
