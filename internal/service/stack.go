@@ -215,14 +215,15 @@ func recordedStackTemplateRef(source templateSource, given, stackRoot string, pe
 }
 
 // resolvingStackTemplateRef returns ref when it resolves, from p's root (the
-// stack's) as `stack update --template` resolves it, to source's template;
-// else that template's absolute path, which does. So no ref the stack's own
-// update would refuse, or resolve to another template, is recorded. Within
-// the operation, a repository the ref names is not fetched again
-// (withTemplateCheckouts).
+// stack's) as `stack update --template` resolves it, to source's template:
+// the same template (templateSource.identity, so another spelling or checkout
+// of its repository counts) at the same pin. Else it returns that template's
+// absolute path, which does. So no ref the stack's own update would refuse,
+// or resolve to another template, is recorded. Within the operation, a
+// repository the ref names is not fetched again (withTemplateCheckouts).
 func (p *Platform) resolvingStackTemplateRef(ctx context.Context, ref string, source templateSource) string {
 	back, err := p.resolveTemplateSource(ctx, ref, "stack")
-	if err == nil && resolvedPath(back.Path) == resolvedPath(source.Path) {
+	if err == nil && back.identity() == source.identity() && back.Pin == source.Pin {
 		return ref
 	}
 	return source.Path

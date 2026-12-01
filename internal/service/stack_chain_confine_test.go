@@ -302,6 +302,8 @@ func TestRenderStackChainKeysARepositoryWhateverItsSpelling(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"https://github.com/acme/framework.git", "git@github.com:acme/framework.git"},
 		{"ssh://git@github.com:22/acme/framework", "https://GitHub.com/acme/framework.git/"},
+		{"/srv/git/registry", "file:///srv/git/registry"},
+		{"/srv/git/registry.git", "file:///srv/git/registry.git"},
 	} {
 		if repositoryKey(pair[0]) != repositoryKey(pair[1]) {
 			t.Fatalf("repositoryKey(%q) = %q, repositoryKey(%q) = %q; want one key", pair[0], repositoryKey(pair[0]), pair[1], repositoryKey(pair[1]))
@@ -488,5 +490,73 @@ func TestStackRenderPlanRechecksEveryChainedTemplate(t *testing.T) {
 	}
 	if _, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate}); err == nil || !strings.Contains(err.Error(), `template "../x" leaves the repository it was fetched from`) {
 		t.Fatalf("prepareStackRender error = %v, want the chained template refused", err)
+	}
+}
+
+// A registry at a plain local path, answered at the stack's root by another
+// template, is recorded by its file:// repository ref, which resolves back to
+// it (the review's P10), with one checkout for the whole init: the path and
+// the file:// URL are one repository to the fetch-once memo. Its update then
+// re-renders it (P10b).
+func TestStackInitRecordsAPlainRegistryPathByItsRepositoryRef(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: reg\n"})
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	base := t.TempDir()
+	writeChainTemplate(t, filepath.Join(base, ".templates", "stacks", "dev"), chainHostCopier, map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: other\n"})
+	target := filepath.Join(base, "stack")
+	p, _ := New(t.TempDir())
+	if _, err := p.StackInit(ctx, "dev", target, nil, false); err != nil {
+		t.Fatalf("StackInit: %v", err)
+	}
+	want := "file://" + filepath.ToSlash(registry) + "//templates/stacks/dev"
+	if stack := loadStackAt(t, target); stack.Name != "reg" || stack.Template == nil || stack.Template.Active != want {
+		t.Fatalf("stack %q records %+v, want active %s", stack.Name, stack.Template, want)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkouts, _ := filepath.Glob(filepath.Join(cache, "angee", "templates", "*")); len(checkouts) != 1 {
+		t.Fatalf("the init made %d template checkouts, want 1: %v", len(checkouts), checkouts)
+	}
+	stackPlatform, _ := New(target)
+	if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{DryRun: true}); err != nil || result.Changed {
+		t.Fatalf("update = %+v, %v; want up to date", result, err)
+	}
+}
+
+// The resolve-back compares templates, not directories: a ref that reaches
+// the same template through another checkout of its repository resolves back.
+func TestResolvingStackTemplateRefComparesTemplatesNotDirectories(t *testing.T) {
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, nil)
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	p, _ := New(t.TempDir())
+	// No memo: the path and the file:// spelling get a checkout each.
+	source, err := p.resolveTemplateSource(context.Background(), "dev@main", "stack")
+	if err != nil {
+		t.Fatalf("resolveTemplateSource: %v", err)
+	}
+	ref := source.repositoryRef()
+	if got := p.resolvingStackTemplateRef(context.Background(), ref, source); got != ref {
+		t.Fatalf("resolvingStackTemplateRef(%q) = %q, want the ref", ref, got)
+	}
+	// The same template at another ref does not resolve back.
+	runGit(t, registry, "branch", "v1")
+	if got := p.resolvingStackTemplateRef(context.Background(), strings.TrimSuffix(ref, "@main")+"@v1", source); got != source.Path {
+		t.Fatalf("resolvingStackTemplateRef at another ref = %q, want the template's path", got)
+	}
+	// Another template of the repository does not resolve back.
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "other"), chainHostCopier, nil)
+	commitTemplateRepo(t, registry)
+	other := "file://" + filepath.ToSlash(registry) + "//templates/stacks/other@main"
+	if got := p.resolvingStackTemplateRef(context.Background(), other, source); got != source.Path {
+		t.Fatalf("resolvingStackTemplateRef(%q) = %q, want the template's path", other, got)
 	}
 }

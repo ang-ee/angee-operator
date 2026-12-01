@@ -412,6 +412,8 @@ template init rendered, as `stack update --template` resolves it:
 Before it is recorded, the ref is resolved again from the stack's root; one
 that does not find the same template there (a `file://` repository ref its
 own update would refuse, say) is replaced by the template's absolute path.
+When that path is a checkout in the template cache, an update renders the
+checkout as it stands and does not refresh it.
 
 `answers_file` is the answers file that template's Copier writes
 (`_answers_file`). When the template chains others, these name the

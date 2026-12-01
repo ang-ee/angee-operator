@@ -165,12 +165,15 @@ func (p *Platform) resolveRemoteTemplate(ctx context.Context, ref, kind string) 
 // that one fetch, and a server cannot answer a later fetch with other content
 // after a template was checked (templateSource.confined).
 func (p *Platform) checkoutTemplateRepo(ctx context.Context, repoURL, pin string) (string, error) {
-	key := repoURL + "#" + pin
+	// The memo knows a repository by its canonical form (repositoryKey), so
+	// two spellings of one repository are one fetch; the cache keeps one
+	// checkout per spelling, since each is cloned over its own transport.
+	memoKey := repositoryKey(repoURL) + "#" + pin
 	memo, _ := ctx.Value(templateCheckoutsKey{}).(*templateCheckouts)
-	if repoDir, ok := memo.lookup(key); ok {
+	if repoDir, ok := memo.lookup(memoKey); ok {
 		return repoDir, nil
 	}
-	cacheRoot, err := templateCacheRoot(key)
+	cacheRoot, err := templateCacheRoot(repoURL + "#" + pin)
 	if err != nil {
 		return "", err
 	}
@@ -178,7 +181,7 @@ func (p *Platform) checkoutTemplateRepo(ctx context.Context, repoURL, pin string
 	if err := p.refreshTemplateRepo(ctx, repoURL, repoDir, pin); err != nil {
 		return "", err
 	}
-	memo.remember(key, repoDir)
+	memo.remember(memoKey, repoDir)
 	return repoDir, nil
 }
 

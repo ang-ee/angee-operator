@@ -106,13 +106,18 @@ func isGitHubRepository(path string) bool {
 // names, whatever its transport or spelling: its host, lowercased and
 // without a user or a port, and its path without surrounding slashes or
 // `.git`. So https://github.com/acme/shop.git, git@github.com:acme/shop.git
-// and ssh://git@github.com:22/acme/shop are one key. A local path is its own.
+// and ssh://git@github.com:22/acme/shop are one key. A local repository is
+// its path, cleaned, whether written as a path or a file:// URL, so
+// /srv/registry and file:///srv/registry are one key.
 func repositoryKey(repoURL string) string {
 	var host, repoPath string
 	switch repositoryFormOf(repoURL) {
 	case repositoryURL:
-		_, rest, _ := strings.Cut(repoURL, "://")
+		scheme, rest, _ := strings.Cut(repoURL, "://")
 		host, repoPath, _ = strings.Cut(rest, "/")
+		if strings.EqualFold(scheme, "file") {
+			return filepath.Clean("/" + repoPath)
+		}
 	case repositorySCP:
 		host, repoPath, _ = strings.Cut(repoURL, ":")
 	default:
