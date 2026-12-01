@@ -635,7 +635,10 @@ func TestStackInitColdClonesATemplateAtAFullCommitPin(t *testing.T) {
 	dir, _ := githubRemotes(t)
 	repo := filepath.Join(dir, "framework.git")
 	pin := strings.TrimSpace(runGitOutput(t, repo, "rev-parse", "HEAD"))
-	commitFile(t, repo, "later.txt")
+	mustWriteFile(t, filepath.Join(repo, "templates", "projects", "web", "template", "transport.txt.jinja"), "later\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "later")
+	runGit(t, repo, "update-ref", "refs/heads/"+pin, "HEAD")
 	ref := "https://github.com/acme/framework.git//templates/stacks/dev@" + pin
 	target := filepath.Join(t.TempDir(), "stack")
 	p, _ := New(t.TempDir())
@@ -647,6 +650,10 @@ func TestStackInitColdClonesATemplateAtAFullCommitPin(t *testing.T) {
 	}
 	if got := readChainFile(t, filepath.Join(target, "transport.txt")); got != "https\n" {
 		t.Fatalf("transport.txt = %q, want https", got)
+	}
+	stackPlatform, _ := New(target)
+	if result, err := stackPlatform.StackUpdateFromTemplate(t.Context(), StackUpdateTemplateOptions{}); err != nil || result.Changed {
+		t.Fatalf("update = %+v, %v; want up to date at the same pin", result, err)
 	}
 }
 

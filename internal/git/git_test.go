@@ -533,18 +533,26 @@ func TestCloneRefChecksOutAFullCommitWithoutChangingBranchOrTagClones(t *testing
 			}
 		})
 	}
+	const hexTagWidth = 64 // A 64-digit tag is valid in this SHA-1 test repository.
+	hexTag := strings.Repeat("e", hexTagWidth)
+	runGit(t, repo, "tag", hexTag)
 	dest := filepath.Join(base, "existing")
 	if err := os.Mkdir(dest, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.CloneRef(ctx, remote, dest, strings.Repeat("f", len(pin)), "upstream"); err == nil {
-		t.Fatal("CloneRef of an unknown commit succeeded")
-	}
-	if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
-		t.Fatalf("destination after failed clone = %v, %v; want the original empty directory", entries, err)
+	for _, invalidPin := range []string{strings.Repeat("f", len(pin)), hexTag} {
+		if err := client.CloneRef(ctx, remote, dest, invalidPin, "upstream"); err == nil {
+			t.Fatalf("CloneRef of invalid pin %s succeeded", invalidPin)
+		}
+		if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+			t.Fatalf("destination after failed clone = %v, %v; want the original empty directory", entries, err)
+		}
 	}
 	if err := client.CloneRef(ctx, remote, dest, pin, "upstream"); err != nil {
 		t.Fatalf("CloneRef retry: %v", err)
+	}
+	if err := client.CheckoutDetached(ctx, dest, hexTag); err == nil {
+		t.Fatal("CheckoutDetached accepted the mutable hex tag as a pin")
 	}
 }
 

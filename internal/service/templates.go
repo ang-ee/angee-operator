@@ -300,8 +300,10 @@ func (p *Platform) fetchTemplateRepo(ctx context.Context, repoURL, repoDir, ref 
 			if target == "" {
 				_, _ = client.Run(timeoutCtx, repoDir, "remote", "set-head", "origin", "--auto")
 				target = "origin/HEAD"
-			} else if _, err := client.Run(timeoutCtx, repoDir, "rev-parse", "--verify", "refs/remotes/origin/"+ref); err == nil {
-				target = "origin/" + ref
+			} else if !gitx.IsFullObjectID(ref) {
+				if _, err := client.Run(timeoutCtx, repoDir, "rev-parse", "--verify", "refs/remotes/origin/"+ref); err == nil {
+					target = "origin/" + ref
+				}
 			}
 			return client.CheckoutDetached(timeoutCtx, repoDir, target)
 		}

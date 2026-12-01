@@ -629,6 +629,16 @@ func (c Client) Clone(ctx context.Context, repo, dest string, args ...string) er
 	return err
 }
 
+// IsFullObjectID reports whether ref has the syntax of a SHA-1 or SHA-256
+// object ID. The full-width hexadecimal spellings are reserved for pins.
+func IsFullObjectID(ref string) bool {
+	if len(ref) != 40 && len(ref) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(ref)
+	return err == nil
+}
+
 // CloneRef clones repo into dest with ref checked out (the remote's default
 // branch when empty), naming the remote remote. Callers name it, origin
 // included: without --origin git takes the name from the user's
@@ -640,10 +650,8 @@ func (c Client) CloneRef(ctx context.Context, repo, dest, ref, remote string) er
 	if remote != "" {
 		args = append(args, "--origin", remote)
 	}
-	if len(ref) == 40 || len(ref) == 64 {
-		if _, err := hex.DecodeString(ref); err == nil {
-			return c.cloneCommit(ctx, repo, dest, ref, append(args, "--no-checkout"))
-		}
+	if IsFullObjectID(ref) {
+		return c.cloneCommit(ctx, repo, dest, ref, append(args, "--no-checkout"))
 	}
 	if ref != "" {
 		args = append(args, "--branch", ref)
@@ -673,7 +681,7 @@ func (c Client) cloneCommit(ctx context.Context, repo, dest, ref string, args []
 		}
 	}()
 
-	commit, err := c.Commit(ctx, dest, ref)
+	commit, err := c.detachedCommit(ctx, dest, ref)
 	if err != nil {
 		// A server may make a commit available by ID without advertising a
 		// branch or tag that would send it in the initial clone.
@@ -871,13 +879,24 @@ func canonicalWorktreePath(path string) (string, error) {
 // CheckoutDetached detaches the checkout at dir at ref. ref is resolved to a
 // commit first and the commit ID is checked out: before git 2.44, checkout
 // does not honour --end-of-options, so the ID is what keeps an option-shaped
-// ref from being read as an option.
+// ref from being read as an option. A full object ID must resolve to itself.
 func (c Client) CheckoutDetached(ctx context.Context, dir, ref string) error {
-	commit, err := c.Commit(ctx, dir, ref)
+	commit, err := c.detachedCommit(ctx, dir, ref)
 	if err != nil {
 		return err
 	}
 	return c.checkoutDetachedCommit(ctx, dir, commit)
+}
+
+func (c Client) detachedCommit(ctx context.Context, dir, ref string) (string, error) {
+	commit, err := c.Commit(ctx, dir, ref)
+	if err != nil {
+		return "", err
+	}
+	if IsFullObjectID(ref) && !strings.EqualFold(ref, commit) {
+		return "", fmt.Errorf("commit pin %q resolves to a different commit %s", ref, commit)
+	}
+	return commit, nil
 }
 
 func (c Client) checkoutDetachedCommit(ctx context.Context, dir, commit string) error {
