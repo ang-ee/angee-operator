@@ -155,6 +155,8 @@ type WorkspaceRef {
   playwrightMcpUrl: String
   ttl: String
   ttlExpiresAt: String
+  """Slot base warnings returned by workspace creation."""
+  warnings: [String!]!
 }
 
 """
@@ -328,6 +330,8 @@ type WorkspaceRepairResult {
   path: String!
   ok: Boolean!
   slots: [WorkspaceRepairSlot!]!
+  """Slot base warnings returned by repair."""
+  warnings: [String!]!
 }
 
 type WorkspaceMountRef {

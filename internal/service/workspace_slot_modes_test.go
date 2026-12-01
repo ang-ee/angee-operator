@@ -105,8 +105,9 @@ func TestBranchlessWorktreeSlotIsDetachedUntilPublished(t *testing.T) {
 
 // The cache's local base only moves on `source pull`, while sync-base moves a
 // slot to the remote base. Commits the slot gained that way are the remote's,
-// not its own: status shows the slot ahead of the local base but pushed, push
-// leaves it alone and destroy lets it go.
+// not its own: status counts the slot against the remote base, so it reads
+// clean and pushed, not ahead of the cache's main behind it; push leaves it
+// alone and destroy lets it go.
 func TestBranchlessSlotAfterSyncBaseIsNotUnpushed(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -136,8 +137,8 @@ func TestBranchlessSlotAfterSyncBaseIsNotUnpushed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WorkspaceStatus() after sync-base error = %v", err)
 	}
-	if slot := status.Sources[0]; slot.State != "ahead" || slot.Ahead != 1 || !slot.Pushed || slot.UnpushedReason != "" {
-		t.Fatalf("slot status after sync-base = %#v, want ahead of the local base by 1 and pushed", slot)
+	if slot := status.Sources[0]; slot.State != "clean" || slot.Ahead != 0 || slot.Behind != 0 || !slot.Pushed || slot.UnpushedReason != "" {
+		t.Fatalf("slot status after sync-base = %#v, want clean and pushed at the remote base", slot)
 	}
 	if _, err := platform.WorkspacePush(ctx, "feature-a", ""); err != nil {
 		t.Fatalf("WorkspacePush() after sync-base error = %v, want the slot left alone", err)

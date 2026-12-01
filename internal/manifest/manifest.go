@@ -74,8 +74,15 @@ type Stack struct {
 	PortLeases        map[string][]PortLease       `yaml:"port_leases,omitempty" json:"port_leases,omitempty"`
 }
 
+// Template records the stack template a stack is rendered from. The operator
+// writes it at stack init and template update, over what the template
+// renders, and `stack update --template` re-renders from it.
 type Template struct {
-	Active      string `yaml:"active,omitempty" json:"active,omitempty"`
+	// Active is the ref of the template init rendered, the outermost of its
+	// chain, pinned as it was given.
+	Active string `yaml:"active,omitempty" json:"active,omitempty"`
+	// AnswersFile is the answers file that template's Copier writes, relative
+	// to the directory it renders into.
 	AnswersFile string `yaml:"answers_file,omitempty" json:"answers_file,omitempty"`
 }
 

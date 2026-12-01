@@ -267,7 +267,7 @@ func (d Driver) checkScope(ctx context.Context, s vcs.Slot, onto revset) (pinned
 	if len(frozen) > 0 {
 		refused := &vcs.ImmutableCommitsError{}
 		for _, c := range frozen {
-			refused.Commits = append(refused.Commits, shortID(c.Commit.CommitID))
+			refused.Commits = append(refused.Commits, vcs.ShortID(c.Commit.CommitID))
 		}
 		return pinned{}, refused
 	}
@@ -321,6 +321,3 @@ func (d Driver) primaryWorktrees(ctx context.Context, slot string) ([]git.Worktr
 	}
 	return worktrees, nil
 }
-
-// shortID is a commit id cut to the length jj shows by default.
-func shortID(id string) string { return id[:min(len(id), 12)] }

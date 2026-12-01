@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // The templates the driver reads jj through. Each renders one JSON object
@@ -103,12 +104,13 @@ type bookmark struct {
 
 // present reports whether the bookmark points anywhere.
 func (b bookmark) present() bool {
-	for _, id := range b.Target {
-		if id != "" {
-			return true
-		}
-	}
-	return false
+	return len(b.commits()) > 0
+}
+
+// commits is what the bookmark points at: one commit, several when it is in
+// conflict, none when it is absent.
+func (b bookmark) commits() []string {
+	return slices.DeleteFunc(slices.Clone(b.Target), func(id string) bool { return id == "" })
 }
 
 // operationEntry is jj's json(self) of an operation: its id, the operations

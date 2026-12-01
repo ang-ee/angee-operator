@@ -160,7 +160,7 @@ func initCommand(stdout, stderr io.Writer, root, operatorURL *string) *cobra.Com
 			return err
 		},
 	}
-	cmd.Flags().StringVarP(&template, "template", "t", "dev", "stack template (name, name@ref, owner/repo//path, GitHub URL, or absolute path)")
+	cmd.Flags().StringVarP(&template, "template", "t", "dev", "stack template (name, name@ref, <repo>//<path>[@ref] with an owner/repo or git URL, GitHub URL, or absolute path)")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite a non-empty stack root")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "accept template defaults and run non-interactively (no form)")
 	cmd.Flags().StringArrayVar(&inputs, "input", nil, "template input K=V")
@@ -1426,6 +1426,9 @@ func workspaceRepairCommand(stdout io.Writer, root, operatorURL *string, jsonOut
 				}
 				return err
 			}
+			for _, warning := range result.Warnings {
+				logctx.From(cmd.Context()).Warn(warning)
+			}
 			if len(result.Slots) == 0 {
 				_, writeErr := fmt.Fprintf(stdout, "workspace %s declares no source slots\n", result.Workspace)
 				return writeErr
@@ -1481,6 +1484,9 @@ func workspaceCreateCommand(stdout io.Writer, root, operatorURL *string, jsonOut
 			if *jsonOutput {
 				return writeJSON(stdout, ref)
 			}
+			for _, warning := range ref.Warnings {
+				logctx.From(cmd.Context()).Warn(warning)
+			}
 			_, err = fmt.Fprintf(stdout, "workspace %s created at %s\n", ref.Name, ref.Path)
 			return err
 		},
@@ -1489,7 +1495,7 @@ func workspaceCreateCommand(stdout io.Writer, root, operatorURL *string, jsonOut
 	cmd.Flags().StringArray("answers", nil, "template answers YAML file (repeatable; later files override earlier ones)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "accept template defaults and run non-interactively (no form)")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "review all template inputs in the form (requires a terminal)")
-	cmd.Flags().StringVarP(&req.Template, "template", "t", "", "workspace template (name, name@ref, owner/repo//path, GitHub URL, or absolute path)")
+	cmd.Flags().StringVarP(&req.Template, "template", "t", "", "workspace template (name, name@ref, <repo>//<path>[@ref] with an owner/repo or git URL, GitHub URL, or absolute path)")
 	cmd.Flags().StringVar(&req.TTL, "ttl", "", "workspace TTL")
 	cmd.Flags().BoolVar(&req.Sync, "sync", false, "reconcile leftover worktree state from a failed create instead of failing")
 	return cmd

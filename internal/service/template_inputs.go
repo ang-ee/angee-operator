@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/ang-ee/angee-operator/api"
 	"github.com/ang-ee/angee-operator/internal/copierx"
@@ -148,6 +149,35 @@ func validateImmutableTemplateInputs(ref, path string, recorded, provided map[st
 			reason = fmt.Sprintf("template input %s is immutable; it cannot change after the first render", input.Name)
 		}
 		return &InvalidInputError{Field: input.Name, Reason: reason}
+	}
+	return nil
+}
+
+// refuseUndeclaredTemplateInputs refuses a given input that the stack
+// template a command names declares no input of. That template owns the
+// questions of the whole render: its answers file is the one replayed, so a
+// value it does not ask for would reach the templates it chains at this
+// render and not at the next. A template that leaves a chained template's
+// input open declares it, or sets it in a chain entry, and its own
+// `immutable` covers what it passes down. A repository list is
+// canonicalizeRepositoryInputs's to check.
+func refuseUndeclaredTemplateInputs(ref, path string, given map[string]string) error {
+	if len(given) == 0 {
+		return nil
+	}
+	descriptor, err := templateDescriptor(ref, path)
+	if err != nil {
+		return err
+	}
+	declared := make(map[string]bool, len(descriptor.Inputs))
+	for _, input := range descriptor.Inputs {
+		declared[input.Name] = true
+	}
+	for _, key := range sortedKeys(given) {
+		if declared[key] || slices.Contains(repositoryInputNames, key) {
+			continue
+		}
+		return &InvalidInputError{Field: key, Reason: fmt.Sprintf("stack template %q declares no input %q, and its answers are the ones a stack update replays: declare %q in %q, or set it in one of its chain entries", ref, key, key, ref)}
 	}
 	return nil
 }

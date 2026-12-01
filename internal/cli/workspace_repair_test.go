@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ang-ee/angee-operator/api"
@@ -100,5 +103,54 @@ func TestWorkspaceRepairCommand(t *testing.T) {
 	out, err = run("workspace", "repair", "feature-a")
 	if err != nil || out != "workspace feature-a declares no source slots\n" {
 		t.Fatalf("workspace repair without slots = %q, %v; want the no-slots line", out, err)
+	}
+}
+
+func TestRemoteWorkspaceCommandsReportSlotWarnings(t *testing.T) {
+	const warning = "slot app starts at origin/main and leaves local base commits behind"
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /workspaces/preflight", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.WorkspaceCreatePreflightResponse{OK: true})
+	})
+	mux.HandleFunc("POST /workspaces", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.WorkspaceRef{Name: "feature-a", Warnings: []string{warning}})
+	})
+	mux.HandleFunc("POST /workspaces/feature-a/repair", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(api.WorkspaceRepairResult{
+			Workspace: "feature-a", OK: true, Warnings: []string{warning},
+			Slots: []api.WorkspaceRepairSlot{{Slot: "app", Action: api.WorkspaceRepairCreated}},
+		})
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	for _, args := range [][]string{
+		{"create", "feature-a", "--template", filepath.Join(t.TempDir(), "template"), "--yes"},
+		{"repair", "feature-a"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			run := func(flags ...string) (string, string) {
+				t.Helper()
+				var stdout, stderr bytes.Buffer
+				cmd := NewRoot(&stdout, &stderr)
+				cmd.SetArgs(append(append(flags, "--operator", server.URL, "workspace"), args...))
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("workspace %s: %v, stderr=%q", args[0], err, stderr.String())
+				}
+				return stdout.String(), stderr.String()
+			}
+			if stdout, stderr := run(); strings.Contains(stdout, warning) || strings.Count(stderr, "warning: "+warning) != 1 {
+				t.Fatalf("text stdout=%q stderr=%q, want one warning on stderr only", stdout, stderr)
+			}
+			stdout, stderr := run("--json")
+			var result struct {
+				Warnings []string `json:"warnings"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+				t.Fatalf("json output %q: %v", stdout, err)
+			}
+			if len(result.Warnings) != 1 || result.Warnings[0] != warning || strings.Contains(stderr, warning) {
+				t.Fatalf("json stdout=%q stderr=%q, want one warning in the result only", stdout, stderr)
+			}
+		})
 	}
 }

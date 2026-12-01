@@ -128,7 +128,7 @@ func (d Driver) PrepareWorktree(ctx context.Context, s vcs.Slot) (Handoff, error
 		return Handoff{}, err
 	}
 	if len(tip) == 1 && tip[0].Conflict {
-		return Handoff{}, &vcs.NotReadyError{Reason: fmt.Sprintf("the commit under its working copy, %s, has conflicts, which a git worktree would check out as jj's conflict files; resolve them and squash the resolution into it first", shortID(h.Tip))}
+		return Handoff{}, &vcs.NotReadyError{Reason: fmt.Sprintf("the commit under its working copy, %s, has conflicts, which a git worktree would check out as jj's conflict files; resolve them and squash the resolution into it first", vcs.ShortID(h.Tip))}
 	}
 	if s.Branch == "" {
 		return h, nil
@@ -153,7 +153,7 @@ func (d Driver) PrepareWorktree(ctx context.Context, s vcs.Slot) (Handoff, error
 				return Handoff{}, err
 			}
 			if len(stray) > 0 {
-				moved := &vcs.BranchMovedError{Branch: s.Branch, Commits: shortIDs(commitIDs(stray))}
+				moved := &vcs.BranchMovedError{Branch: s.Branch, Commits: vcs.ShortIDs(commitIDs(stray))}
 				if err := d.mergeableStray(ctx, s.Path, pending{op: op, marks: marks}, off, "", len(stray), moved); err != nil {
 					return Handoff{}, err
 				}
@@ -201,7 +201,7 @@ func (d Driver) RestoreBookmark(ctx context.Context, s vcs.Slot, h Handoff) erro
 		return err
 	}
 	if !slices.ContainsFunc(marks, func(m bookmark) bool { return m.Remote == "" && slices.Equal(m.Target, []string{h.Tip}) }) {
-		return fmt.Errorf("bookmark %q of %s is no longer at %s, where the migrate set it, so it is left where it is: %w", h.Branch, s.Primary, shortID(h.Tip), ErrBookmarkMoved)
+		return fmt.Errorf("bookmark %q of %s is no longer at %s, where the migrate set it, so it is left where it is: %w", h.Branch, s.Primary, vcs.ShortID(h.Tip), ErrBookmarkMoved)
 	}
 	args := []string{"bookmark", "delete", "--", exact(h.Branch)}
 	if h.Previous != "" {

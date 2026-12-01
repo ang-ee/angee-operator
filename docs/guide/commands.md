@@ -96,12 +96,21 @@ and `143` also read as stopped, since `angee stop` and `angee down` end
 containers with them.
 
 `angee init` renders the `dev` stack template by default. `--template` takes a
-name (`dev`), a pinned name (`dev@v1.2`), an `owner/repo//subpath` reference,
-a GitHub URL, or an absolute path; names resolve from the local template
-search paths first and fall back to the template registry (ang-ee/angee-django,
-or `ANGEE_TEMPLATE_REGISTRY`). See
+name (`dev`), a pinned name (`dev@v1.2`), a `<repo>//<path>[@<ref>]` reference
+whose `<repo>` is a GitHub `owner/name` (cloned over https) or a git URL such
+as `git@github.com:owner/name.git` (cloned over ssh), a GitHub URL, or an
+absolute path; names resolve from the local template search paths first and
+fall back to the template registry (ang-ee/angee-django, or
+`ANGEE_TEMPLATE_REGISTRY`). See
 [Template References](/cli/templates#template-references) for an example of
-each form.
+each form. A ref that carries a credential, or reaches a repository over
+plaintext `http://` or `git://`, is refused. The stack records, in
+`template.active`, a ref that resolves to the template it was made from,
+pinned as it was given, and `angee stack update --template` re-renders that
+template and the templates it chains; see
+[The template a stack records](./templates.md#the-template-a-stack-records).
+An `--input` (or `--answers` value) the template does not declare is refused,
+at init and at update.
 
 ### Repositories
 
@@ -236,8 +245,10 @@ init prints a notice and renders the template locally instead of failing. A
 reachable operator still handles init remotely.
 
 `angee stack update` regenerates the derived runtime files from `angee.yaml`.
-With `--template` it first re-renders the complete stack template and its chain,
-including files such as `AGENTS.md`, then structurally merges `angee.yaml` and
+With `--template` it first re-renders the stack template `template.active`
+records, at the ref it records, with its whole chain (chained templates' own
+chains included), including files such as `AGENTS.md`, replays the answers
+`template.answers_file` holds, then structurally merges `angee.yaml` and
 regenerates runtime files. User-added manifest keys and operator-managed state
 (`operator`, `workspaces`, `port_leases`, and allocated port values) survive.
 A source declared by hand survives, while a source the template also renders
@@ -577,6 +588,11 @@ angee workspace destroy <name> [--purge]
 `angee ws` is an alias for `angee workspace`, so `angee ws ls` and
 `angee ws status <name>` are equivalent to their long forms.
 
+When a slot starts from its fetched base and the cache's local base holds
+commits the remote base lacks, `workspace create` and `workspace repair`
+report a warning with both refs and commit IDs. Text commands print warnings
+on stderr; `--json` includes them in the result's `warnings` field.
+
 `workspace update -i` reviews recorded answers before re-rendering; see
 [Interactive template updates](#interactive-template-updates).
 
@@ -680,11 +696,13 @@ remote branch or tag holds. A `clone` source, like a source cache, is a
 repository of its own whose branches go with it, so without an upstream, or
 on a detached HEAD, it counts every commit that no remote branch or tag holds
 (git keeps fetched tags with local ones). Only commits reachable from the
-checked-out commit are counted, not other local branches or a stash. After
-`sync-base`, a source can therefore be `ahead` of its local base and still
-`pushed`. The `ahead`, `behind` and `diverged` states count against the
-source's upstream, else its base ref, or its remote counterpart when the
-cache has no local `<ref>`.
+checked-out commit are counted, not other local branches or a stash. The
+`ahead`, `behind` and `diverged` states count against the source's
+upstream, else the base `sync-base` brings in: the base ref's remote
+counterpart, or the base ref as the cache has it when no remote has it (a
+tag, a commit, a branch only the cache holds). A slot is cut there too (see
+*The base* under [Remotes](./manifest.md#remotes)), so a slot just cut or
+synced reads clean, whatever the cache's own `<ref>` holds.
 
 ### Repairing missing source slots
 

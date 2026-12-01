@@ -71,6 +71,7 @@ func (p *Platform) WorkspaceRepair(ctx context.Context, name string) (_ api.Work
 		result.Slots = append(result.Slots, p.repairWorkspaceSource(ctx, run, name, slot, workspace.Sources[slot], stack))
 	}
 	sort.Slice(result.Slots, func(i, j int) bool { return result.Slots[i].Slot < result.Slots[j].Slot })
+	result.Warnings = run.warnings
 	repairErr := WorkspaceRepairFailure(result)
 	result.OK = repairErr == nil
 	return result, repairErr
@@ -85,6 +86,8 @@ type workspaceRepairRun struct {
 	// slot nested inside one is not attempted: cutting it would leave a
 	// plain directory where the failed slot belongs.
 	vacant []workspaceSlotPath
+	// warnings belong to slots this repair successfully created.
+	warnings []string
 }
 
 // workspaceRepairOrder orders slots so that one nested inside another's path
@@ -166,13 +169,15 @@ func (p *Platform) repairWorkspaceSource(ctx context.Context, run *workspaceRepa
 		}
 	}
 	done := logctx.Step(ctx, "materializing source slot "+slot)
-	err = p.repairMissingWorkspaceSlot(ctx, stack, workspaceName, slot, source, wsSource, path)
+	var warnings []string
+	err = p.repairMissingWorkspaceSlot(vcs.CollectLocalBaseWarnings(ctx, &warnings), stack, workspaceName, slot, source, wsSource, path)
 	done(err)
 	status := p.workspaceSourceStatus(ctx, workspaceName, slot, wsSource, stack)
 	outcome.Status = &status
 	if err != nil {
 		return vacate(repairReason(err))
 	}
+	run.warnings = append(run.warnings, warnings...)
 	return finish(api.WorkspaceRepairCreated, describeWorkspaceSlotCut(source, withEffectiveMode(stack, wsSource)))
 }
 

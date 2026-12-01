@@ -109,8 +109,8 @@ func TestStatus(t *testing.T) {
 			want: vcs.Status{CurrentRef: "feature", Ahead: 1, UnpushedReason: "1 commit(s) ahead of base ref main with no upstream"},
 		},
 		{
-			// As after sync-base: the commit is the remote base's, not the
-			// checkout's, so it is ahead of the local base but pushed.
+			// As after sync-base: the checkout is at the remote base, which it
+			// is counted against, not at the cache's own main behind it.
 			name:   "worktree: moved to the remote base without an upstream",
 			linked: true,
 			prepare: func(t *testing.T, dir, remote string) {
@@ -118,7 +118,7 @@ func TestStatus(t *testing.T) {
 				advanceRemote(t, dir, remote, "main")
 				run(t, dir, "merge", "--ff-only", "origin/main")
 			},
-			want: vcs.Status{CurrentRef: "feature", Ahead: 1, Pushed: true},
+			want: vcs.Status{CurrentRef: "feature", Pushed: true},
 		},
 		{
 			// Without a base there is nothing to measure the branch's own
@@ -232,7 +232,17 @@ func TestStatus(t *testing.T) {
 				advanceRemote(t, dir, remote, "main")
 				run(t, dir, "merge", "--ff-only", "origin/main")
 			},
-			want: vcs.Status{CurrentRef: "feature", Ahead: 1, Pushed: true},
+			want: vcs.Status{CurrentRef: "feature", Pushed: true},
+		},
+		{
+			// The remote rewrote main: the checkout at the new main is
+			// counted against it, not against the clone's old main.
+			name: "clone: at the remote base the remote rewrote, without an upstream",
+			prepare: func(t *testing.T, dir, remote string) {
+				rewriteRemote(t, dir, remote)
+				run(t, dir, "switch", "--no-track", "-c", "feature", "origin/main")
+			},
+			want: vcs.Status{CurrentRef: "feature", Pushed: true},
 		},
 		{
 			// The branch goes with the clone, so it holds nothing safely.
@@ -339,6 +349,20 @@ func advanceRemote(t *testing.T, dir, remote, branch string) {
 	run(t, other, "switch", "-C", branch)
 	commit(t, other, branch+".txt")
 	run(t, other, "push", "origin", branch)
+	run(t, dir, "fetch", "origin")
+}
+
+// rewriteRemote replaces main on remote, from another clone, with a commit
+// that shares no history with it, as a rewrite of the remote's history
+// leaves it, and fetches it into dir, whose own main stays on the old one.
+func rewriteRemote(t *testing.T, dir, remote string) {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	run(t, "", "clone", remote, other)
+	identify(t, other)
+	run(t, other, "switch", "--orphan", "rewritten")
+	commit(t, other, "rewritten.txt")
+	run(t, other, "push", "--force", "origin", "rewritten:main")
 	run(t, dir, "fetch", "origin")
 }
 

@@ -144,7 +144,7 @@ func TestBranchlessSlotPushAndPublishRunTheirGit(t *testing.T) {
 	pushURL := []string{dir + " [] config --get remote.pushDefault", dir + " [] config --get-all --end-of-options remote.origin.url"}
 	beyondBase := []string{
 		dir + " [] rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
-		dir + " [] rev-list --count HEAD --not --end-of-options main origin/main",
+		dir + " [] rev-list --count --end-of-options HEAD ^origin/main ^main",
 	}
 	checkPushPublishCases(t, recorder, []pushPublishCase{
 		{
@@ -155,7 +155,7 @@ func TestBranchlessSlotPushAndPublishRunTheirGit(t *testing.T) {
 				dir + " [] rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
 				dir + " [] rev-parse --git-dir --git-common-dir",
 				dir + " [] rev-list --count HEAD --not --branches --remotes --tags",
-				dir + " [] rev-list --left-right --count --end-of-options main...HEAD",
+				dir + " [] rev-list --left-right --count --end-of-options origin/main...HEAD",
 			}),
 			outcome: "[{Name:app Slot:app Kind:git Path:<base>/.angee/workspaces/feature-a Exists:true State:clean Branch: Ref:main CurrentRef:<sha> Dirty:false Upstream: Ahead:0 Commits:[] Behind:0 Pushed:true UnpushedReason: Error: Workspaces:[] JJSlotState:{ChangeID: BaseBehind:0 Conflicted:false ConflictPaths:[] UntrackedPaths:[]}}]",
 		},
@@ -255,7 +255,7 @@ func TestBranchSlotPushAndPublishRunTheirGit(t *testing.T) {
 			git: []string{
 				forkURL,
 				dir + " [] rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
-				dir + " [] rev-list --count HEAD --not --end-of-options main fork/main",
+				dir + " [] rev-list --count --end-of-options HEAD ^fork/main ^main",
 			},
 			outcome: "{OK:true Conflicted:false ConflictFiles:[] Message:nothing to publish: no commits beyond main; pass a branch to publish anyway Source:<nil>}",
 		},
@@ -266,7 +266,7 @@ func TestBranchSlotPushAndPublishRunTheirGit(t *testing.T) {
 			git: concat([]string{dirty}, pushRemote, []string{
 				forkURL,
 				dir + " [] rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
-				dir + " [] rev-list --count HEAD --not --end-of-options main fork/main",
+				dir + " [] rev-list --count --end-of-options HEAD ^fork/main ^main",
 			}, pushRemote, []string{dir + " [] push -u --end-of-options fork feature-a"}, status),
 			outcome: slotState,
 		},

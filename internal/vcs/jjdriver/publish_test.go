@@ -468,8 +468,8 @@ func TestPublishRefusesABookmarkMovedOntoOtherWork(t *testing.T) {
 	f.commit(f.slot, "g.txt", "mine\n", "slot change")
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Commits, []string{shortID(elsewhere)}) {
-		t.Fatalf("PlanPublish() over a bookmark on other work error = %v, want it moved, naming %s", err, shortID(elsewhere))
+	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Commits, []string{vcs.ShortID(elsewhere)}) {
+		t.Fatalf("PlanPublish() over a bookmark on other work error = %v, want it moved, naming %s", err, vcs.ShortID(elsewhere))
 	}
 	if got := f.commitID(f.slot, localBookmark("feature")); got != elsewhere {
 		t.Fatalf("bookmark feature at %s, want it left at %s", got, elsewhere)
@@ -490,8 +490,8 @@ func TestPublishRefusesABookmarkOffTheSlotsHistory(t *testing.T) {
 	f.jj(f.slot, "bookmark", "set", "feature", "--allow-backwards", "-r", commitOf(old).String())
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Commits, []string{shortID(old)}) {
-		t.Fatalf("PlanPublish() over a bookmark on an old version error = %v, want it refused, naming %s", err, shortID(old))
+	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Commits, []string{vcs.ShortID(old)}) {
+		t.Fatalf("PlanPublish() over a bookmark on an old version error = %v, want it refused, naming %s", err, vcs.ShortID(old))
 	}
 	if got := f.commitID(f.slot, localBookmark("feature")); got != old {
 		t.Fatalf("bookmark feature at %s, want it left at %s", got, old)
@@ -612,8 +612,8 @@ func TestPublishRefusesARemoteBranchThatMovedSinceTheRebase(t *testing.T) {
 	} {
 		err := plan()
 		var moved *vcs.BranchMovedError
-		if !errors.As(err, &moved) || moved.Branch != "feature" || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{shortID(c2)}) {
-			t.Fatalf("%s() after a collaborator's push error = %v, want feature@origin moved, naming %s alone", name, err, shortID(c2))
+		if !errors.As(err, &moved) || moved.Branch != "feature" || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{vcs.ShortID(c2)}) {
+			t.Fatalf("%s() after a collaborator's push error = %v, want feature@origin moved, naming %s alone", name, err, vcs.ShortID(c2))
 		}
 	}
 	if got := f.remoteBranch(f.remote, "feature"); got != c2 {
@@ -649,8 +649,8 @@ func TestPublishRefusesARemoteBranchThatMovedAhead(t *testing.T) {
 	f.commit(f.slot, "h.txt", "more\n", "more")
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{shortID(c2)}) {
-		t.Fatalf("PlanPublish() beside a collaborator's push error = %v, want feature@origin moved, naming %s", err, shortID(c2))
+	if !errors.As(err, &moved) || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{vcs.ShortID(c2)}) {
+		t.Fatalf("PlanPublish() beside a collaborator's push error = %v, want feature@origin moved, naming %s", err, vcs.ShortID(c2))
 	}
 	if got := f.remoteBranch(f.remote, "feature"); got != c2 {
 		t.Fatalf("the remote has feature at %s, want %s kept", got, c2)
@@ -800,8 +800,8 @@ func TestPublishRefusesACollaboratorsAmendOfTheSlotsChange(t *testing.T) {
 
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{shortID(amended)}) {
-		t.Fatalf("PlanPublish() after the collaborator's amend error = %v, want feature@origin moved, naming %s", err, shortID(amended))
+	if !errors.As(err, &moved) || moved.Remote != "origin" || !slices.Equal(moved.Commits, []string{vcs.ShortID(amended)}) {
+		t.Fatalf("PlanPublish() after the collaborator's amend error = %v, want feature@origin moved, naming %s", err, vcs.ShortID(amended))
 	}
 	if got := f.remoteBranch(f.remote, "feature"); got != amended {
 		t.Fatalf("the remote has feature at %s, want the collaborator's %s kept", got, amended)
@@ -909,8 +909,8 @@ func TestPublishToAnotherRemoteNamesTheRemoteTheBranchMovedOn(t *testing.T) {
 
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Remote: "fork", Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "origin" || len(moved.Heads) != 0 || !slices.Equal(moved.Commits, []string{shortID(c2)}) {
-		t.Fatalf("PlanPublish(fork) after a collaborator's push to origin error = %+v, want feature@origin named as holding %s", moved, shortID(c2))
+	if !errors.As(err, &moved) || moved.Remote != "origin" || len(moved.Heads) != 0 || !slices.Equal(moved.Commits, []string{vcs.ShortID(c2)}) {
+		t.Fatalf("PlanPublish(fork) after a collaborator's push to origin error = %+v, want feature@origin named as holding %s", moved, vcs.ShortID(c2))
 	}
 	if result, err := d.Merge(ctx, s, "feature@origin"); err != nil || !result.OK || result.Conflicted {
 		t.Fatalf("Merge(feature@origin), the hint's remedy, = %+v, %v, want the collaborator's work merged", result, err)
@@ -972,8 +972,8 @@ func TestPublishNamesTheStrayHeadOfAConflictedBookmark(t *testing.T) {
 
 	_, err := d.PlanPublish(ctx, s, vcs.PublishIntent{Branch: "feature"})
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Heads, []string{shortID(elsewhere)}) || !slices.Equal(moved.Commits, []string{shortID(elsewhere)}) {
-		t.Fatalf("PlanPublish() over a conflicted bookmark error = %+v, want the stray head %s named", moved, shortID(elsewhere))
+	if !errors.As(err, &moved) || moved.Remote != "" || !slices.Equal(moved.Heads, []string{vcs.ShortID(elsewhere)}) || !slices.Equal(moved.Commits, []string{vcs.ShortID(elsewhere)}) {
+		t.Fatalf("PlanPublish() over a conflicted bookmark error = %+v, want the stray head %s named", moved, vcs.ShortID(elsewhere))
 	}
 	if result, err := d.Merge(ctx, s, moved.Heads[0]); err != nil || !result.OK {
 		t.Fatalf("Merge(%s), the hint's remedy, = %+v, %v", moved.Heads[0], result, err)
@@ -1016,8 +1016,8 @@ func TestPublishNamesAnotherRemoteOnlyWhenItHoldsTheStraysAlone(t *testing.T) {
 		if !errors.As(err, &moved) {
 			t.Fatalf("beyond %v: PlanPublish() error = %v, want a moved branch", beyond, err)
 		}
-		if beyond && (moved.Remote != "" || !slices.Equal(moved.Heads, []string{shortID(elsewhere)})) {
-			t.Errorf("PlanPublish() with more on other's branch = %+v, want the stray head %s named, not other", moved, shortID(elsewhere))
+		if beyond && (moved.Remote != "" || !slices.Equal(moved.Heads, []string{vcs.ShortID(elsewhere)})) {
+			t.Errorf("PlanPublish() with more on other's branch = %+v, want the stray head %s named, not other", moved, vcs.ShortID(elsewhere))
 		}
 		if !beyond && moved.Remote != "other" {
 			t.Errorf("PlanPublish() with the stray alone on other's branch = %+v, want other named", moved)

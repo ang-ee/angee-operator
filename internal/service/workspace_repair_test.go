@@ -71,8 +71,10 @@ func TestWorkspaceRepairReportsExistingSlotsWithoutTouchingThem(t *testing.T) {
 			runGit(t, slotPath, "switch", "-c", "other")
 		}},
 		{name: "diverged", wantReason: "diverged: 1 commit(s) ahead of base ref main with no upstream and 1 behind", prepare: func(t *testing.T, slotPath, cache string) {
+			// The base moves on the remote, which the slot is counted against.
 			commitFile(t, slotPath, "slot.txt")
 			commitFile(t, cache, "base.txt")
+			runGit(t, cache, "push", "fork", "main")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

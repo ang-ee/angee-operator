@@ -224,7 +224,9 @@ func TestWorkspaceCreateRollsBackEarlierSlotsWhenALaterOneFails(t *testing.T) {
 		"<cwd> [] clone --origin origin --branch main --end-of-options <base>/app/remote.git <base>/.angee/.cache/.app.clone-N/clone",
 		"<base>/.angee/.cache/.app.clone-N/clone [] config --get-all --end-of-options remote.origin.url",
 		"<base>/.angee/.cache/app [] worktree list --porcelain",
-		"<base>/.angee/.cache/app [] -c worktree.useRelativePaths=false worktree add -b feature-a --end-of-options <base>/tmp/angee-worktree-stage-N/source main",
+		"<base>/.angee/.cache/app [] rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
+		"<base>/.angee/.cache/app [] rev-list --count --end-of-options refs/heads/main ^origin/main",
+		"<base>/.angee/.cache/app [] -c worktree.useRelativePaths=false worktree add --no-track -b feature-a --end-of-options <base>/tmp/angee-worktree-stage-N/source origin/main",
 		"<cwd> [] clone --origin origin --branch main --end-of-options <base>/docs/remote.git <base>/tmp/angee-clone-stage-N/source",
 		"<base>/tmp/angee-clone-stage-N/source [] config --get-all --end-of-options remote.origin.url",
 		"<cwd> [] clone --origin origin --branch main --end-of-options <base>/missing.git <base>/tmp/angee-clone-stage-N/source",
@@ -586,8 +588,14 @@ func TestWorkspaceCreateAndDestroyRunTheirGit(t *testing.T) {
 	onMain := []string{
 		"rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
 		"rev-parse --git-dir --git-common-dir",
-		"rev-list --count HEAD --not --end-of-options main origin/main",
-		"rev-list --left-right --count --end-of-options main...HEAD",
+		"rev-list --count --end-of-options HEAD ^origin/main ^main",
+		"rev-list --left-right --count --end-of-options origin/main...HEAD",
+	}
+	// A worktree is cut from the base's remote counterpart, after the cache's
+	// own main is checked for commits that counterpart does not hold.
+	atRemoteMain := []string{
+		cache + " rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
+		cache + " rev-list --count --end-of-options refs/heads/main ^origin/main",
 	}
 	prune := []string{cache + " worktree prune"}
 
@@ -603,7 +611,8 @@ func TestWorkspaceCreateAndDestroyRunTheirGit(t *testing.T) {
 				"<cwd> [] clone --origin origin --branch main --end-of-options <base>/app/remote.git <base>/.angee/.cache/.app.clone-N/clone",
 				"<base>/.angee/.cache/.app.clone-N/clone [] config --get-all --end-of-options remote.origin.url",
 				cache + " worktree list --porcelain",
-				add + " -b feature-a --end-of-options " + stage + " main",
+			}, atRemoteMain, []string{
+				add + " --no-track -b feature-a --end-of-options " + stage + " origin/main",
 			}, cloneAndRender),
 		},
 		{
@@ -629,7 +638,8 @@ func TestWorkspaceCreateAndDestroyRunTheirGit(t *testing.T) {
 			verb: create("feature-b", map[string]string{"branch": ""}),
 			git: concat(refresh, []string{
 				cache + " worktree list --porcelain",
-				add + " --detach --end-of-options " + stage + " main",
+			}, atRemoteMain, []string{
+				add + " --detach --end-of-options " + stage + " origin/main",
 			}, cloneAndRender),
 		},
 		{
@@ -639,12 +649,11 @@ func TestWorkspaceCreateAndDestroyRunTheirGit(t *testing.T) {
 				"rev-parse --verify --quiet --symbolic-full-name --end-of-options main@{upstream}",
 				"rev-parse --git-dir --git-common-dir",
 				"rev-list --count HEAD --not --branches --remotes --tags",
-				"rev-list --left-right --count --end-of-options main...HEAD",
+				"rev-list --left-right --count --end-of-options origin/main...HEAD",
 			), prune),
 		},
 		{
-			// The local base is looked for first; only its absence resolves
-			// the remote counterpart.
+			// The cache has no develop of its own to compare.
 			name: "create on a remote-only base",
 			verb: create("feature-c", map[string]string{"branch": "feature-c", "ref": "develop"}),
 			git: concat(refresh, []string{
@@ -659,7 +668,7 @@ func TestWorkspaceCreateAndDestroyRunTheirGit(t *testing.T) {
 			git: concat(guard("feature-c",
 				"rev-parse --verify --quiet --symbolic-full-name --end-of-options develop@{upstream}",
 				"rev-parse --git-dir --git-common-dir",
-				"rev-list --count HEAD --not --end-of-options origin/develop",
+				"rev-list --count --end-of-options HEAD ^origin/develop",
 				"rev-list --left-right --count --end-of-options origin/develop...HEAD",
 			), prune),
 		},

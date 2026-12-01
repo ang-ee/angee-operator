@@ -236,7 +236,9 @@ type baseCandidate struct {
 // slot with base ref on remote: ref on remote (origin when remote is empty),
 // then the local bookmark ref. jj's git pseudo-remote, which mirrors the
 // colocated repository's own branches, is never the base's remote. Status
-// counts against the first that exists, and Add starts a slot on it.
+// counts against the first that exists, and Add starts a slot on it. The git
+// driver looks first at the branch the cache's branch tracks
+// (git.Client.SyncBaseRef); the two agree once that is the clone remote's.
 func baseCandidates(ref, remote string) []baseCandidate {
 	var candidates []baseCandidate
 	if remote = baseRemote(remote); remote != gitRemote {
@@ -285,9 +287,20 @@ func (d Driver) upstream(ctx context.Context, dir, branch string, marks []bookma
 // hasBookmark reports whether marks holds bookmark name on remote (local
 // when remote is empty), pointing somewhere.
 func hasBookmark(marks []bookmark, name, remote string) bool {
-	return slices.ContainsFunc(marks, func(m bookmark) bool {
+	_, ok := findBookmark(marks, name, remote)
+	return ok
+}
+
+// findBookmark returns bookmark name on remote (local when remote is empty)
+// from marks, when it is there and points somewhere.
+func findBookmark(marks []bookmark, name, remote string) (bookmark, bool) {
+	i := slices.IndexFunc(marks, func(m bookmark) bool {
 		return m.Name == name && m.Remote == remote && m.present()
 	})
+	if i < 0 {
+		return bookmark{}, false
+	}
+	return marks[i], true
 }
 
 // operationArgs print the repository's latest operation.

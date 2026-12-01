@@ -1,10 +1,12 @@
 package gitdriver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ang-ee/angee-operator/internal/git"
+	"github.com/ang-ee/angee-operator/internal/logctx"
 	"github.com/ang-ee/angee-operator/internal/vcs"
 )
 
@@ -135,31 +138,92 @@ func TestAddStagedStagesInTheRootItIsGiven(t *testing.T) {
 }
 
 // A worktree starts at the first ref baseRefs lists, the one Status counts a
-// slot without an upstream against: the local base, else its remote
-// counterpart, else the base as given, for git to resolve.
+// slot without an upstream against: the base's remote counterpart, else the
+// local base, else the base as given, for git to resolve. The cache's own
+// main comes second even when the remote rewrote main away from it.
 func TestStartRefIsTheFirstBaseRef(t *testing.T) {
 	ctx := context.Background()
 	dir, remote := clone(t)
 	advanceRemote(t, dir, remote, "develop")
+	run(t, dir, "tag", "v1")
+	run(t, dir, "branch", "local-only")
+	rewritten, _ := clone(t)
+	rewriteRemote(t, rewritten, filepath.Join(filepath.Dir(rewritten), "remote.git"))
 	client := git.New()
 	for _, tc := range []struct {
+		dir        string
 		base       string
 		bases      []string
 		start      string
 		fromRemote bool
 	}{
-		{base: "main", bases: []string{"main", "origin/main"}, start: "main"},
-		{base: "develop", bases: []string{"origin/develop"}, start: "origin/develop", fromRemote: true},
-		{base: "missing", start: "missing"},
-		{base: ""},
+		{dir: dir, base: "main", bases: []string{"origin/main", "main"}, start: "origin/main", fromRemote: true},
+		{dir: rewritten, base: "main", bases: []string{"origin/main", "main"}, start: "origin/main", fromRemote: true},
+		{dir: dir, base: "develop", bases: []string{"origin/develop"}, start: "origin/develop", fromRemote: true},
+		{dir: dir, base: "v1", bases: []string{"v1"}, start: "v1"},
+		{dir: dir, base: "local-only", bases: []string{"local-only"}, start: "local-only"},
+		{dir: dir, base: "missing", start: "missing"},
+		{dir: dir, base: ""},
 	} {
-		if got := baseRefs(ctx, client, dir, tc.base, "origin"); !slices.Equal(got, tc.bases) {
+		if got := baseRefs(ctx, client, tc.dir, tc.base, "origin"); !slices.Equal(got, tc.bases) {
 			t.Errorf("baseRefs(%q) = %q, want %q", tc.base, got, tc.bases)
 		}
-		start, fromRemote := startRef(ctx, client, dir, tc.base, "origin")
+		start, fromRemote := startRef(ctx, client, tc.dir, tc.base, "origin")
 		if start != tc.start || fromRemote != tc.fromRemote {
 			t.Errorf("startRef(%q) = %q, %v, want %q, %v", tc.base, start, fromRemote, tc.start, tc.fromRemote)
 		}
+	}
+}
+
+// A worktree slot of a cache whose own main the remote has rewritten away
+// starts at origin/main, the fetched base, detached or on its new branch, and
+// Add warns, naming both refs and their commits, that the slot leaves out
+// the commit only the cache's main holds. A cache main the remote already
+// holds (behind it) is no divergence, and Add says nothing; nor when the
+// slot's branch exists, since the slot then starts on it.
+func TestAddCutsAWorktreeFromTheRemoteBaseAndNamesALocalMainItLeavesOut(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		branch  string
+		prepare func(t *testing.T, primary, remote string)
+		warns   bool
+	}{
+		{name: "detached, main rewritten away", prepare: rewriteRemote, warns: true},
+		{name: "new branch, main rewritten away", branch: "feature", prepare: rewriteRemote, warns: true},
+		{name: "detached, main behind", prepare: func(t *testing.T, primary, remote string) { advanceRemote(t, primary, remote, "main") }},
+		{name: "detached, main up to date"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, remote := clone(t)
+			oldMain := gitOutput(t, primary, "rev-parse", "main")
+			if tc.prepare != nil {
+				tc.prepare(t, primary, remote)
+			}
+			fetched := gitOutput(t, primary, "rev-parse", "origin/main")
+			var log bytes.Buffer
+			ctx := logctx.With(context.Background(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			client := git.New()
+			slot := vcs.Slot{Mode: vcs.ModeWorktree, Primary: primary, Path: filepath.Join(t.TempDir(), "slot"), Branch: tc.branch, BaseRef: "main", BaseRemote: "origin"}
+			if err := New(client).Add(ctx, slot, &recordingDest{client: client, primary: primary, path: slot.Path}, nil); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			if got := gitOutput(t, slot.Path, "rev-parse", "HEAD"); got != fetched {
+				t.Errorf("the slot starts at %s, want the fetched origin/main %s, not the cache's main %s", got, fetched, oldMain)
+			}
+			if got := gitOutput(t, primary, "rev-parse", "main"); got != oldMain {
+				t.Errorf("the cache's main moved to %s; Add must leave it at %s", got, oldMain)
+			}
+			warning := log.String()
+			want := []string{"starts at origin/main (" + vcs.ShortID(fetched) + ")", "not at main (" + vcs.ShortID(oldMain) + ")", "main holds 1 commit(s) origin/main does not"}
+			for _, part := range want {
+				if tc.warns != strings.Contains(warning, part) {
+					t.Errorf("warnings = %q; want %q in them: %v", warning, part, tc.warns)
+				}
+			}
+			if !tc.warns && warning != "" {
+				t.Errorf("warnings = %q, want none", warning)
+			}
+		})
 	}
 }
 

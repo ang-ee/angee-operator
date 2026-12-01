@@ -102,8 +102,8 @@ func TestPrepareWorktreeRefusesABookmarkOffTheSlotsHistory(t *testing.T) {
 
 	_, err := d.PrepareWorktree(ctx, s)
 	var moved *vcs.BranchMovedError
-	if !errors.As(err, &moved) || moved.Remote != "" || len(moved.Heads) != 0 || !slices.Equal(moved.Commits, []string{shortID(elsewhere)}) {
-		t.Fatalf("PrepareWorktree() over a bookmark elsewhere error = %+v, want it refused naming %s", err, shortID(elsewhere))
+	if !errors.As(err, &moved) || moved.Remote != "" || len(moved.Heads) != 0 || !slices.Equal(moved.Commits, []string{vcs.ShortID(elsewhere)}) {
+		t.Fatalf("PrepareWorktree() over a bookmark elsewhere error = %+v, want it refused naming %s", err, vcs.ShortID(elsewhere))
 	}
 
 	f.jj(f.slot, "bookmark", "set", "feature", "--allow-backwards", "-r", "@-")
@@ -111,7 +111,7 @@ func TestPrepareWorktreeRefusesABookmarkOffTheSlotsHistory(t *testing.T) {
 	f.commit(f.slot, "h.txt", "more\n", "second")
 	f.jj(f.slot, "bookmark", "set", "feature", "-r", "@-")
 	f.jj(f.slot, "--at-op", created, "bookmark", "set", "feature", "--allow-backwards", "-r", commitOf(elsewhere).String())
-	if _, err := d.PrepareWorktree(ctx, s); !errors.As(err, &moved) || !slices.Equal(moved.Heads, []string{shortID(elsewhere)}) {
+	if _, err := d.PrepareWorktree(ctx, s); !errors.As(err, &moved) || !slices.Equal(moved.Heads, []string{vcs.ShortID(elsewhere)}) {
 		t.Fatalf("PrepareWorktree() over a conflicted bookmark error = %+v, want the stray head named", err)
 	}
 
