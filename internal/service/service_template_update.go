@@ -91,10 +91,11 @@ func (p *Platform) serviceUpdateFromTemplateLocked(ctx context.Context, name str
 			return api.ServiceTemplateUpdateResult{}, &InvalidInputError{Field: "input", Reason: fmt.Sprintf("%q is managed by the service and cannot be overridden", key)}
 		}
 	}
-	templatePath, _, err := p.resolveTemplate(ctx, templateRef, "service")
+	template, err := p.resolveTemplateSource(ctx, templateRef, "service")
 	if err != nil {
 		return api.ServiceTemplateUpdateResult{}, err
 	}
+	templatePath := template.Path
 	if err := validateImmutableTemplateInputs(templateRef, templatePath, answers, req.Inputs); err != nil {
 		return api.ServiceTemplateUpdateResult{}, err
 	}
@@ -127,11 +128,11 @@ func (p *Platform) serviceUpdateFromTemplateLocked(ctx context.Context, name str
 	for pool, port := range allocations {
 		renderInputs["alloc_"+pool] = strconv.Itoa(port)
 	}
-	prepared, err := copierx.PrepareReconcile(ctx, copierx.RenderPlan{
+	prepared, err := prepareTemplateRender(ctx, copierx.RenderPlan{
 		Target: buildContext, TargetRoot: p.root, StateRoot: p.root, StatePath: statePath,
 		Layers:    []copierx.RenderLayer{{Name: "service", Template: templatePath, Inputs: renderInputs, Context: serviceRenderContext(workspaceName)}},
 		Documents: []string{"service.yaml"},
-	}, copierx.ReconcileOptions{Mode: copierx.ReconcileUpdate, DryRun: req.DryRun, Overwrite: req.Overwrite})
+	}, []templateSource{template}, copierx.ReconcileOptions{Mode: copierx.ReconcileUpdate, DryRun: req.DryRun, Overwrite: req.Overwrite})
 	if err != nil {
 		return api.ServiceTemplateUpdateResult{}, err
 	}

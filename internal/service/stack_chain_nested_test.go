@@ -808,3 +808,53 @@ func TestStackInitRecordsANameItsOwnPendingTemplatesLinkWillResolve(t *testing.T
 		})
 	}
 }
+
+// The template a render names is the top level of its chain's expansion:
+// each level's chain renders first, depth first, then the level itself, its
+// layer named after its place (`chain-<i>` below the top, `stack` for the
+// top) and rendered below the directory its parent renders into. The last
+// layer that renders a manifest path owns its stack document: the top's
+// angee.yaml, over the one `other` renders at the same path before it.
+func TestStackRenderPlanLayersEachLevelAfterItsChain(t *testing.T) {
+	base := t.TempDir()
+	manifestFile := map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: x\n"}
+	leaf := writeChainTemplate(t, filepath.Join(base, "leaf"), chainHostCopier, manifestFile)
+	middle := writeChainTemplate(t, filepath.Join(base, "middle"), "_subdirectory: template\n_angee:\n  kind: stack\n  name: middle\n  chain:\n    - template: ../leaf\n      root: inner\n", manifestFile)
+	other := writeChainTemplate(t, filepath.Join(base, "other"), chainHostCopier, manifestFile)
+	top := writeChainTemplate(t, filepath.Join(base, "top"), "_subdirectory: template\n_angee:\n  kind: stack\n  name: top\n  chain:\n    - template: ../middle\n      root: outer\n    - template: ../other\n", manifestFile)
+	p, _ := New(t.TempDir())
+	target := filepath.Join(t.TempDir(), "stack")
+	plan, documents, sources, err := p.buildStackRenderPlan(context.Background(), templateSource{Path: top, Ref: top}, target, copierx.Inputs{}, nil, "")
+	if err != nil {
+		t.Fatalf("buildStackRenderPlan: %v", err)
+	}
+	type layer struct{ name, template, destRoot string }
+	want := []layer{
+		{"chain-0-0", leaf, "outer/inner"},
+		{"chain-0", middle, "outer"},
+		{"chain-1", other, "."},
+		{"stack", top, "."},
+	}
+	got := make([]layer, len(plan.Layers))
+	for i, l := range plan.Layers {
+		got[i] = layer{l.Name, l.Template, l.DestRoot}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("layers = %+v, want %+v", got, want)
+	}
+	gotSources := make([]string, len(sources))
+	for i, source := range sources {
+		gotSources[i] = source.Path
+	}
+	if want := []string{leaf, middle, other, top}; !slices.Equal(gotSources, want) {
+		t.Errorf("sources = %q, want one per layer, in its order: %q", gotSources, want)
+	}
+	wantDocuments := []stackDocument{
+		{Path: "angee.yaml", Template: top},
+		{Path: "outer/angee.yaml", Template: middle},
+		{Path: "outer/inner/angee.yaml", Template: leaf},
+	}
+	if !slices.Equal(documents, wantDocuments) {
+		t.Errorf("documents = %+v, want %+v", documents, wantDocuments)
+	}
+}

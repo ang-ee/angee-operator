@@ -1050,21 +1050,32 @@ func (c Client) Upstream(ctx context.Context, dir string) (string, bool, error) 
 // CountNotOn counts the commits reachable from HEAD in dir that none of bases
 // reach.
 func (c Client) CountNotOn(ctx context.Context, dir string, bases ...string) (int, error) {
-	return c.countHead(ctx, dir, append([]string{"--not", EndOfOptions}, bases...)...)
+	return c.CountFromNotOn(ctx, dir, "HEAD", bases...)
+}
+
+// CountFromNotOn counts the commits reachable from ref in dir that none of
+// bases reach. Each base is excluded as ^<base>, a revision argument, so all
+// of them follow EndOfOptions with ref.
+func (c Client) CountFromNotOn(ctx context.Context, dir, ref string, bases ...string) (int, error) {
+	args := []string{EndOfOptions, ref}
+	for _, base := range bases {
+		args = append(args, "^"+base)
+	}
+	return c.countFrom(ctx, dir, args...)
 }
 
 // CountNotOnAnyRef counts the commits reachable from HEAD in dir that no
 // branch, remote-tracking branch or tag reaches: what only a detached HEAD
 // holds.
 func (c Client) CountNotOnAnyRef(ctx context.Context, dir string) (int, error) {
-	return c.countHead(ctx, dir, "--not", "--branches", "--remotes", "--tags")
+	return c.countFrom(ctx, dir, "HEAD", "--not", "--branches", "--remotes", "--tags")
 }
 
 // CountNotOnRemotesOrTags counts the commits reachable from HEAD in dir that
 // no remote-tracking branch or tag reaches. git keeps fetched tags with local
 // ones, so a remote's tag on a release commit counts as holding it.
 func (c Client) CountNotOnRemotesOrTags(ctx context.Context, dir string) (int, error) {
-	return c.countHead(ctx, dir, "--not", "--remotes", "--tags")
+	return c.countFrom(ctx, dir, "HEAD", "--not", "--remotes", "--tags")
 }
 
 // LinkedWorktree reports whether the checkout at dir is a linked worktree,
@@ -1107,8 +1118,9 @@ func samePath(a, b string) (bool, error) {
 	return a == b, nil
 }
 
-func (c Client) countHead(ctx context.Context, dir string, args ...string) (int, error) {
-	out, err := c.runText(ctx, dir, append([]string{"rev-list", "--count", "HEAD"}, args...)...)
+// countFrom is `git rev-list --count <args>`: args name the commits to count.
+func (c Client) countFrom(ctx context.Context, dir string, args ...string) (int, error) {
+	out, err := c.runText(ctx, dir, append([]string{"rev-list", "--count"}, args...)...)
 	if err != nil {
 		return 0, err
 	}

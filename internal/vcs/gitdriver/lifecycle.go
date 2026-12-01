@@ -112,25 +112,11 @@ func (d Driver) addWorktree(ctx context.Context, s vcs.Slot, dest vcs.Dest, stag
 	if useExisting {
 		logctx.From(ctx).Warn(fmt.Sprintf("branch %q already exists in %s; checking it out into worktree without creating a new branch", s.Branch, s.Primary))
 	}
-	// The cache is cloned on its default ref only, so another base may exist
-	// only as <clone remote>/<ref>. Start from that explicitly: given the bare
-	// name, git creates and checks out a local tracking branch of that name
-	// (even with -b), and --detach refuses it.
-	start, startIsRemote := startRef(ctx, d.git, s.Primary, s.BaseRef, s.BaseRemote)
 	var err error
-	switch {
-	case s.Branch == "":
-		// A slot without a branch starts detached at its base, so an untouched
-		// slot never leaves a branch behind; publish creates the branch.
-		// Without --detach git would check out the base itself, failing when
-		// the cache has it checked out.
-		err = d.git.WorktreeAddDetached(ctx, s.Primary, stage, start)
-	case useExisting:
+	if useExisting {
 		err = d.git.WorktreeAdd(ctx, s.Primary, stage, s.Branch)
-	default:
-		// A branch cut from a remote-tracking ref would track it, and a push
-		// would then aim at the base branch.
-		err = d.git.WorktreeAddBranch(ctx, s.Primary, stage, s.Branch, start, !startIsRemote)
+	} else {
+		err = d.addAtBase(ctx, s, stage)
 	}
 	if err != nil {
 		return err
@@ -156,6 +142,35 @@ func (d Driver) addWorktree(ctx context.Context, s vcs.Slot, dest vcs.Dest, stag
 	}
 	installed = true
 	return nil
+}
+
+// addAtBase adds the worktree at stage at the slot's base: detached, or on
+// Slot.Branch, created there. It starts from the base's remote counterpart,
+// named in full: the cache's own branch of the base's name can hold history
+// the remote has since rewritten (startRef), which it warns of
+// (vcs.WarnLocalBaseLeftOut), and a base other than the default ref exists
+// only as <clone remote>/<ref>, which git, given the bare name, would turn
+// into a local tracking branch of that name (even with -b), and --detach
+// refuses.
+func (d Driver) addAtBase(ctx context.Context, s vcs.Slot, stage string) error {
+	start, startIsRemote := startRef(ctx, d.git, s.Primary, s.BaseRef, s.BaseRemote)
+	if startIsRemote {
+		local, err := localBase(ctx, d.git, s.Primary, s.BaseRef, start)
+		if err != nil {
+			logctx.From(ctx).Warn(fmt.Sprintf("slot %s starts at %s; could not compare it with %s in %s: %v", s.Path, start, s.BaseRef, s.Primary, err))
+		}
+		vcs.WarnLocalBaseLeftOut(ctx, s, local)
+	}
+	if s.Branch == "" {
+		// A slot without a branch starts detached at its base, so an untouched
+		// slot never leaves a branch behind; publish creates the branch.
+		// Without --detach git would check out the base itself, failing when
+		// the cache has it checked out.
+		return d.git.WorktreeAddDetached(ctx, s.Primary, stage, start)
+	}
+	// A branch cut from a remote-tracking ref would track it, and a push
+	// would then aim at the base branch.
+	return d.git.WorktreeAddBranch(ctx, s.Primary, stage, s.Branch, start, !startIsRemote)
 }
 
 // dropRegistrations drops the cache's registrations of a failed add's

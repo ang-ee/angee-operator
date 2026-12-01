@@ -123,7 +123,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
-	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{
+	prepared, err := prepareTemplateRender(ctx, plan, sources, copierx.ReconcileOptions{
 		Mode: copierx.ReconcileUpdate, DryRun: opts.DryRun, Overwrite: opts.Overwrite, Skip: reconcileSkip,
 	})
 	if err != nil {

@@ -98,32 +98,73 @@ func (source templateSource) repositoryRef() string {
 	return ref
 }
 
-// confined refuses a template fetched from a repository whose directory,
-// symlinks resolved, is not inside the checkout: a repository may hold a
-// symlink to a directory elsewhere on the machine, which would render that
-// directory into the stack. A local template is not checked.
+// confined refuses a template from a checkout of the template cache
+// (cacheCheckout) whose directory, symlinks resolved, is not inside that
+// checkout: a repository may hold a symlink to a directory elsewhere on the
+// machine, which would render that directory into the stack. A local template
+// is not checked.
 func (source templateSource) confined() error {
-	if source.Checkout == "" || pathInside(resolvedPath(source.Checkout), resolvedPath(source.Path)) {
+	checkout := source.cacheCheckout()
+	if checkout == "" || pathInside(resolvedPath(checkout), resolvedPath(source.Path)) {
 		return nil
 	}
 	return fmt.Errorf("template %q leaves the repository it was fetched from", source.Ref)
 }
 
-// identity is what tells two templates apart when a chain is walked
-// (stackChainExpansion): for a template fetched from a repository, that
-// repository whatever its transport or spelling (repositoryKey) and the
-// template's path in it, whatever the ref; for a local one, its directory
-// with symlinks resolved.
-func (source templateSource) identity() string {
+// cacheCheckout is the checkout of the template cache that source's template
+// is read from, which confined checks it against and a render locks
+// (prepareTemplateRender): the one it was fetched into, or, for a template
+// named by a path inside a checkout of the cache, that checkout. A service,
+// or a stack whose ref would not resolve back, records the path it rendered
+// from, which its update names. The checkout is found from the path as
+// written, since a symlink in it may lead anywhere. A template outside the
+// cache has none.
+func (source templateSource) cacheCheckout() string {
+	if source.Checkout != "" {
+		return source.Checkout
+	}
+	base := templateCacheBase()
+	rel, err := filepath.Rel(base, filepath.Clean(source.Path))
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 || parts[1] != "repo" {
+		return ""
+	}
+	return filepath.Join(base, parts[0], "repo")
+}
+
+// templateIdentity tells two templates apart (templateSource.identity).
+type templateIdentity struct {
+	// repository is the repository's key (repositoryKey), "" for a local
+	// template.
+	repository string
+	// path is the template's path in the repository, or a local template's
+	// directory with symlinks resolved.
+	path string
+	// pin is the ref the repository is checked out at, "" for its default
+	// branch.
+	pin string
+}
+
+// identity is what tells two templates apart, when a chain is walked
+// (stackChainExpansion) and when a stack's ref is resolved back to the
+// template init rendered (resolvingStackTemplateRef): for a template fetched
+// from a repository, that repository whatever its transport or spelling
+// (repositoryKey), the template's path in it and the ref it is checked out
+// at; for a local one, its directory with symlinks resolved. The same path
+// at another ref is another template, whose files and chain may differ.
+func (source templateSource) identity() templateIdentity {
 	path := resolvedPath(source.Path)
 	if source.Checkout == "" {
-		return path
+		return templateIdentity{path: path}
 	}
 	subpath, err := filepath.Rel(resolvedPath(source.Checkout), path)
 	if err != nil {
-		return path
+		return templateIdentity{path: path}
 	}
-	return repositoryKey(source.Repo) + "//" + filepath.ToSlash(subpath)
+	return templateIdentity{repository: repositoryKey(source.Repo), path: filepath.ToSlash(subpath), pin: source.Pin}
 }
 
 // resolvedPath is path with its symlinks resolved, or cleaned when it cannot
@@ -222,14 +263,33 @@ func (m *templateCheckouts) remember(key, dir string) {
 	m.dirs[key] = dir
 }
 
+// templateCheckoutNoun names a template checkout in the messages of its
+// lock (withCheckoutLock).
+const templateCheckoutNoun = "template checkout"
+
 // refreshTemplateRepo clones repoURL into repoDir, or refreshes an existing
 // clone, leaving the worktree detached at ref. A branch ref tracks its remote
 // (`origin/<ref>`) and the empty ref tracks the remote default branch, so a
 // moving ref never serves a stale cache; a tag or SHA detaches at it verbatim.
+//
+// The checkout is shared by every angee process of the user, so the refresh
+// holds its lock (withCheckoutLock), as a render from it does
+// (prepareTemplateRender): another process's refresh never moves the files a
+// render is reading, nor lands between a render's containment check and its
+// read.
 func (p *Platform) refreshTemplateRepo(ctx context.Context, repoURL, repoDir, ref string) (retErr error) {
 	redactedURL := logctx.RedactURL(repoURL)
 	finish := logctx.Step(ctx, "refreshing template registry", slog.String("url", redactedURL))
 	defer func() { finish(retErr) }()
+	return withCheckoutLock(ctx, repoDir, templateCheckoutNoun, func() error {
+		return p.fetchTemplateRepo(ctx, repoURL, repoDir, ref)
+	})
+}
+
+// fetchTemplateRepo is refreshTemplateRepo's fetch or clone, under the
+// checkout's lock.
+func (p *Platform) fetchTemplateRepo(ctx context.Context, repoURL, repoDir, ref string) error {
+	redactedURL := logctx.RedactURL(repoURL)
 	return gitx.RunNetworkOperation(ctx, "template registry refresh "+redactedURL, repoDir, func(timeoutCtx context.Context) error {
 		client := p.gitClient()
 		if _, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil {
@@ -507,13 +567,22 @@ func parseGitHubTemplateRef(ref string) (repoURL string, branch string, subpath 
 	return entry.Repo, branch, strings.Join(rest, "/"), nil
 }
 
+// templateCacheRoot is the directory of the template cache that keeps the
+// checkout of ref, a repository and pin: <base>/<hash>, the checkout in its
+// `repo`.
 func templateCacheRoot(ref string) (string, error) {
+	sum := sha256.Sum256([]byte(ref))
+	return filepath.Join(templateCacheBase(), hex.EncodeToString(sum[:12])), nil
+}
+
+// templateCacheBase is the directory the template cache lives in, in the
+// user's cache directory.
+func templateCacheBase() string {
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
 		base = os.TempDir()
 	}
-	sum := sha256.Sum256([]byte(ref))
-	return filepath.Join(base, "angee", "templates", hex.EncodeToString(sum[:12])), nil
+	return filepath.Join(base, "angee", "templates")
 }
 
 func alternateTemplatePath(repoDir string, subpath string, kind string) string {

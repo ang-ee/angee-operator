@@ -6,6 +6,59 @@ latest tag.
 
 ## Unreleased
 
+## v0.29.1 — 2026-12-01
+
+### Fixed
+
+- **A slot is cut at the base its source's fetch brought, not at the
+  cache's own branch.** A worktree slot started at the cache's local branch
+  of its base's name (`main`), which only `source pull` moves, though the
+  manifest guide said it starts at the remote one. After a rewrite of the
+  remote's history, a shared cache's `main` still held the old history, and
+  a new slot silently started on code weeks old. A worktree slot now starts
+  at the base's remote counterpart (`origin/main`) whenever the cache has
+  one, as a jj slot already did (`main@origin`). Status counts a slot
+  without an upstream against it too, as `sync-base` brings it in, so a slot
+  at the remote base reads clean, not ahead of the cache's `main`. When the
+  cache's own branch holds commits the base does not, the slot is still cut
+  at the base, with a warning naming both refs and their commits; the cache
+  is left as it is. A tag, a commit or a branch no remote has is still read
+  as the cache has it.
+- **A chain may reach its template at another ref.** v0.29.0 told templates
+  apart by repository and path at any ref, so `stacks/dev@v2` chaining
+  `stacks/dev@v1` was refused as a cycle. A template's identity now holds
+  the ref it is checked out at: the same path at another ref is another
+  template. A chain that comes round to a ref it is already inside is still
+  refused, and one through two spellings of one ref (`@main` and the
+  default branch) once one of them comes round again.
+- **A template checkout is locked by its refresh and by every render from
+  it.** The checkouts in the user cache are shared by every angee process of
+  the user, and another process's refresh could land between a render's
+  check that its templates lie inside their checkout and its read of them.
+  A refresh, and each render from a checkout, now holds a lock beside it
+  (`.repo.angee.lock`). A workspace or service template from a repository is
+  checked again just before its render too, as a stack template is, and so
+  is a template named by its path in a checkout of the cache, as a service
+  records the template it was made from: a service's template update used
+  to render that checkout unchecked.
+  - **Upgrade:** an operator or CLI of 0.29.0 or earlier still refreshes a
+    checkout without the lock. Restart the operator after upgrading, so no
+    older angee process refreshes the template cache beside a new one.
+
+### Internal
+
+- The stack template a render names is the top level of its own chain's
+  expansion, so the step that adds a level's layer and stack document is
+  written once.
+- Every command that renders a template (stack init and update, workspace
+  create and update, service create and update) is tested to check its
+  template again, under its checkout's lock, just before the render.
+- `TestTransientJobKillsAnINTIgnoringProcessGroupAfterTheWaitDelay`, which
+  failed once on main's CI, reads the end of the job's process group from a
+  FIFO every member holds open. It used to look a member up by its pid,
+  which the process that adopts it once the group's leader dies may not have
+  reaped yet.
+
 ## v0.29.0 — 2026-12-01
 
 ### Security

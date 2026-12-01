@@ -80,7 +80,7 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	if len(documents) == 0 {
 		return StackInitResult{}, fmt.Errorf("stack template %q rendered no angee.yaml", template)
 	}
-	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate, Overwrite: force})
+	prepared, err := prepareTemplateRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate, Overwrite: force})
 	if err != nil {
 		return StackInitResult{}, err
 	}
@@ -216,14 +216,15 @@ func recordedStackTemplateRef(source templateSource, given, stackRoot string, pe
 
 // resolvingStackTemplateRef returns ref when it resolves, from p's root (the
 // stack's) as `stack update --template` resolves it, to source's template:
-// the same template (templateSource.identity, so another spelling or checkout
-// of its repository counts) at the same pin. Else it returns that template's
-// absolute path, which does. So no ref the stack's own update would refuse,
-// or resolve to another template, is recorded. Within the operation, a
-// repository the ref names is not fetched again (withTemplateCheckouts).
+// the same template at the same pin (templateSource.identity, so another
+// spelling or checkout of its repository counts). Else it returns that
+// template's absolute path, which does. So no ref the stack's own update
+// would refuse, or resolve to another template, is recorded. Within the
+// operation, a repository the ref names is not fetched again
+// (withTemplateCheckouts).
 func (p *Platform) resolvingStackTemplateRef(ctx context.Context, ref string, source templateSource) string {
 	back, err := p.resolveTemplateSource(ctx, ref, "stack")
-	if err == nil && back.identity() == source.identity() && back.Pin == source.Pin {
+	if err == nil && back.identity() == source.identity() {
 		return ref
 	}
 	return source.Path
@@ -278,6 +279,14 @@ func stackTemplateIdentity(ref, templatePath string) (manifest.Template, error) 
 // and returns the manifest to write: rendered as it is when the template
 // rendered that block, else the stack marshalled with it.
 func recordStackTemplate(stack *manifest.Stack, rendered []byte, identity manifest.Template) ([]byte, error) {
+	// Kept for compatibility, and dead once the framework no longer renders
+	// the block: its stack templates still write `template:` themselves
+	// (angee-django templates/stacks/_shared/stack-body.yaml.jinja, from the
+	// `stack_template` its dev and staging templates set), which stacks made
+	// by angee 0.28 and earlier rely on. A render that records the identity
+	// this one would keeps its bytes, comments included. When that block and
+	// `stack_template` are gone from the framework, which they can be once
+	// the CLI it pins is 0.29 or later, delete this branch and always marshal.
 	if stack.Template != nil && *stack.Template == identity {
 		return rendered, nil
 	}

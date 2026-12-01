@@ -55,7 +55,7 @@ func applyStackRenderPlan(ctx context.Context, p *Platform, stackTemplatePath, t
 	if err != nil {
 		return err
 	}
-	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	prepared, err := prepareTemplateRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
 	if err != nil {
 		return err
 	}

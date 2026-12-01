@@ -106,26 +106,43 @@ func (p *Platform) buildWorkspaceRenderPlan(workspacePath, templatePath string, 
 // command names. inputs holds every input of the render. recorded holds those
 // a template update replays from the stack's copier answers; stack init
 // passes none. It returns the plan, the stack documents it renders, and the
-// template of each layer, for prepareStackRender to check again.
+// template of each layer, for prepareTemplateRender to check again.
+//
+// source is the outermost level of its chain (stackChainExpansion.expand),
+// rendered as the layer `stack` straight into target, after every template
+// it chains, whose layers are `chain-<index>`. Only the answers recorded to
+// its own path inputs are taken as they are (#121), by it and by every level
+// that inherits them unchanged: copier recorded them already resolved. Any
+// other recorded answer is the value as given, and an input a chain entry
+// sets is new to that level: both are resolved for it, as at init.
 func (p *Platform) buildStackRenderPlan(ctx context.Context, source templateSource, target string, inputs, recorded copierx.Inputs, statePath string) (copierx.RenderPlan, []stackDocument, []templateSource, error) {
-	templatePath := source.Path
-	layers, documents, sources, err := p.buildStackChainLayers(ctx, source, target, inputs, recorded)
+	stackPathInputs, err := copierx.PathInputNames(source.Path)
 	if err != nil {
 		return copierx.RenderPlan{}, nil, nil, err
 	}
-	resolved, err := resolveUnrecordedPathInputs(templatePath, inputs, recorded, target)
-	if err != nil {
-		return copierx.RenderPlan{}, nil, nil, err
-	}
-	layers = append(layers, copierx.RenderLayer{Name: "stack", Template: templatePath, Inputs: resolved})
-	sources = append(sources, source)
-	if emitsStackManifest(templatePath) {
-		path, err := stackDocumentPath(target, target, inputs)
-		if err != nil {
-			return copierx.RenderPlan{}, nil, nil, err
+	resolved := copierx.Inputs{}
+	for key, value := range recorded {
+		if stackPathInputs[key] {
+			resolved[key] = value
 		}
-		documents[path] = stackDocument{Path: path, Template: templatePath}
 	}
+	top := source.Ref
+	if top == "" {
+		top = source.Path
+	}
+	expansion := &stackChainExpansion{platform: p, target: target, documents: map[string]stackDocument{}}
+	if err := expansion.expand(ctx, stackChainLevel{
+		source:     source,
+		trail:      []string{top},
+		identities: []templateIdentity{source.identity()},
+		inputs:     inputs,
+		resolved:   resolved,
+		layer:      "stack",
+		chain:      "chain",
+	}); err != nil {
+		return copierx.RenderPlan{}, nil, nil, err
+	}
+	layers, documents, sources := expansion.layers, expansion.documents, expansion.sources
 
 	documentPaths := make([]string, 0, len(documents))
 	stackDocuments := make([]stackDocument, 0, len(documents))
@@ -144,18 +161,35 @@ func (p *Platform) buildStackRenderPlan(ctx context.Context, source templateSour
 	}, stackDocuments, sources, nil
 }
 
-// prepareStackRender renders plan, after checking once more that every
-// template it renders from a repository is still inside its checkout
-// (templateSource.confined). The render reads each layer's directory as a
-// plain path, so the check made when the template was resolved is repeated
-// just before the render reads it.
-func prepareStackRender(ctx context.Context, plan copierx.RenderPlan, sources []templateSource, opts copierx.ReconcileOptions) (*copierx.PreparedReconcile, error) {
+// prepareTemplateRender renders plan, whose layers are sources' templates,
+// after checking once more that every template it renders from a checkout of
+// the template cache is still inside it (templateSource.confined,
+// cacheCheckout). The render reads
+// each layer's directory as a plain path, so the check made when the
+// template was resolved is repeated just before the render reads it, and
+// both hold the lock of every checkout the templates came from
+// (withCheckoutLock), as the checkout's refresh does: another angee process
+// sharing the template cache cannot refresh a checkout between the check
+// and the read. The locks are taken in sorted order, and nothing takes
+// another lock under them.
+func prepareTemplateRender(ctx context.Context, plan copierx.RenderPlan, sources []templateSource, opts copierx.ReconcileOptions) (prepared *copierx.PreparedReconcile, err error) {
+	var checkouts []string
 	for _, source := range sources {
-		if err := source.confined(); err != nil {
-			return nil, err
+		if checkout := source.cacheCheckout(); checkout != "" {
+			checkouts = append(checkouts, checkout)
 		}
 	}
-	return copierx.PrepareReconcile(ctx, plan, opts)
+	slices.Sort(checkouts)
+	err = withCheckoutLocks(ctx, slices.Compact(checkouts), templateCheckoutNoun, func() error {
+		for _, source := range sources {
+			if err := source.confined(); err != nil {
+				return err
+			}
+		}
+		prepared, err = copierx.PrepareReconcile(ctx, plan, opts)
+		return err
+	})
+	return prepared, err
 }
 
 // resolveUnrecordedPathInputs resolves a render's path inputs with
@@ -194,7 +228,7 @@ type stackChainLevel struct {
 	trail []string
 	// identities holds the identity (templateSource.identity) of each
 	// template on trail, which a chained template must not repeat.
-	identities []string
+	identities []templateIdentity
 	// inputs are the template's merged inputs before path resolution: what
 	// its chain entries substitute, and what each template it chains inherits.
 	inputs copierx.Inputs
@@ -204,8 +238,10 @@ type stackChainLevel struct {
 	// destRoot is the directory the template renders into, relative to the
 	// render target.
 	destRoot string
-	// layer names the layers of the templates it chains: `<layer>-<index>`.
-	layer string
+	// layer names the template's own layer, and chain the layers of the
+	// templates it chains, `<chain>-<index>`: `stack` and `chain` for the
+	// template a render names, the layer's own name below it.
+	layer, chain string
 }
 
 // stackChainExpansion collects the layers and stack documents of a stack
@@ -231,44 +267,10 @@ func (e *stackChainError) Error() string {
 
 func (e *stackChainError) Unwrap() error { return e.err }
 
-func (p *Platform) buildStackChainLayers(ctx context.Context, source templateSource, target string, stackInputs, recorded copierx.Inputs) ([]copierx.RenderLayer, map[string]stackDocument, []templateSource, error) {
-	stackPathInputs, err := copierx.PathInputNames(source.Path)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	// A recorded answer to one of the stack template's own path inputs is
-	// already resolved, so a chained template that inherits it unchanged takes
-	// it as it is, like the stack layer. Any other recorded answer is the value
-	// as given, and an input a chain entry sets is new to that layer: both are
-	// resolved for it, as at init.
-	resolved := copierx.Inputs{}
-	for key, value := range recorded {
-		if stackPathInputs[key] {
-			resolved[key] = value
-		}
-	}
-	top := source.Ref
-	if top == "" {
-		top = source.Path
-	}
-	expansion := &stackChainExpansion{platform: p, target: target, documents: map[string]stackDocument{}}
-	err = expansion.expand(ctx, stackChainLevel{
-		source:     source,
-		trail:      []string{top},
-		identities: []string{source.identity()},
-		inputs:     stackInputs,
-		resolved:   resolved,
-		layer:      "chain",
-	})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return expansion.layers, expansion.documents, expansion.sources, nil
-}
-
-// expand appends the layers of level's chain: each chained template's own
-// chain first, then the chained template, as the template a render names is
-// rendered after its chain. A chained template inherits every input of level,
+// expand appends level's layers: those of each template it chains, in
+// entry order, then its own, so a template renders after its chain and a
+// later layer overwrites an earlier one's files. A chained template is a
+// level of its own, expanded the same way: it inherits every input of level,
 // its entry's inputs override them, and its own defaults fill the rest; its
 // relative refs resolve against its own directory (resolveChainTemplate), its
 // `chain_root` and an entry's `root` against the directory it renders into.
@@ -345,7 +347,7 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 		if err := canonicalizeRepositoryInputs(templateRef, chainTemplate, merged, true); err != nil {
 			return fail(err)
 		}
-		layer := fmt.Sprintf("%s-%d", level.layer, index)
+		layer := fmt.Sprintf("%s-%d", level.chain, index)
 		if err := e.expand(ctx, stackChainLevel{
 			source:     chained,
 			trail:      trail,
@@ -354,31 +356,40 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 			resolved:   resolved,
 			destRoot:   layerRoot,
 			layer:      layer,
+			chain:      layer,
 		}); err != nil {
 			return err
 		}
-		dest := filepath.Join(e.target, layerRoot)
-		renderInputsResolved, err := resolveUnrecordedPathInputs(chainTemplate, merged, resolved, dest)
+	}
+	return e.appendLayer(level)
+}
+
+// appendLayer appends level's own layer, rendered into its destRoot with its
+// inputs, the path inputs among them resolved but for those an earlier
+// render resolved (resolveUnrecordedPathInputs), and the stack document it
+// renders. The last layer to render a manifest path owns that document, as
+// it owns the file: a template's own over its chain's, a later entry's over
+// an earlier one's.
+func (e *stackChainExpansion) appendLayer(level stackChainLevel) error {
+	fail := func(err error) error { return &stackChainError{trail: level.trail, err: err} }
+	dest := filepath.Join(e.target, level.destRoot)
+	inputs, err := resolveUnrecordedPathInputs(level.source.Path, level.inputs, level.resolved, dest)
+	if err != nil {
+		return fail(fmt.Errorf("inputs: %w", err))
+	}
+	e.layers = append(e.layers, copierx.RenderLayer{
+		Name:     level.layer,
+		Template: level.source.Path,
+		DestRoot: filepath.ToSlash(filepath.Clean(level.destRoot)),
+		Inputs:   inputs,
+	})
+	e.sources = append(e.sources, level.source)
+	if emitsStackManifest(level.source.Path) {
+		path, err := stackDocumentPath(e.target, dest, level.inputs)
 		if err != nil {
-			return fail(fmt.Errorf("inputs: %w", err))
+			return fail(fmt.Errorf("manifest: %w", err))
 		}
-		e.layers = append(e.layers, copierx.RenderLayer{
-			Name:     layer,
-			Template: chainTemplate,
-			DestRoot: filepath.ToSlash(filepath.Clean(layerRoot)),
-			Inputs:   renderInputsResolved,
-		})
-		e.sources = append(e.sources, chained)
-		// The last layer to render a manifest path owns that document, as it
-		// owns the file: a template's own over its chain's, a later entry's
-		// over an earlier one's.
-		if emitsStackManifest(chainTemplate) {
-			path, err := stackDocumentPath(e.target, dest, merged)
-			if err != nil {
-				return fail(fmt.Errorf("manifest: %w", err))
-			}
-			e.documents[path] = stackDocument{Path: path, Template: chainTemplate}
-		}
+		e.documents[path] = stackDocument{Path: path, Template: level.source.Path}
 	}
 	return nil
 }
