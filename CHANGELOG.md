@@ -35,13 +35,22 @@ latest tag.
   check that its templates lie inside their checkout and its read of them.
   A refresh, and each render from a checkout, now holds a lock beside it
   (`.repo.angee.lock`). A workspace or service template from a repository is
-  checked again just before its render too, as a stack template is.
+  checked again just before its render too, as a stack template is, and so
+  is a template named by its path in a checkout of the cache, as a service
+  records the template it was made from: a service's template update used
+  to render that checkout unchecked.
+  - **Upgrade:** an operator or CLI of 0.29.0 or earlier still refreshes a
+    checkout without the lock. Restart the operator after upgrading, so no
+    older angee process refreshes the template cache beside a new one.
 
 ### Internal
 
 - The stack template a render names is the top level of its own chain's
   expansion, so the step that adds a level's layer and stack document is
   written once.
+- Every command that renders a template (stack init and update, workspace
+  create and update, service create and update) is tested to check its
+  template again, under its checkout's lock, just before the render.
 - `TestTransientJobKillsAnINTIgnoringProcessGroupAfterTheWaitDelay`, which
   failed once on main's CI, reads the end of the job's process group from a
   FIFO every member holds open. It used to look a member up by its pid,
