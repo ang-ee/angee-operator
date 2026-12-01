@@ -6,6 +6,16 @@ latest tag.
 
 ## Unreleased
 
+### Security
+
+- **gorilla/websocket at its mask-key fix.** The operator's websockets (the
+  GraphQL subscription transport and service log streaming) are built on
+  `github.com/gorilla/websocket` at
+  `v1.5.4-0.20240701034025-d67f41855da4`, the commit that fixes
+  GO-2026-6278 (a weak random source for the websocket mask key), which
+  govulncheck reports as reachable in v1.5.3. No release has been tagged
+  since v1.5.3.
+
 ### Added
 
 - **A chained stack template's own chain is expanded.** A stack template
