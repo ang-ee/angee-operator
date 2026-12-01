@@ -6,6 +6,8 @@ latest tag.
 
 ## Unreleased
 
+## v0.29.0 — 2026-12-01
+
 ### Security
 
 - **gorilla/websocket at its mask-key fix.** The operator's websockets (the
