@@ -85,6 +85,17 @@ named by its ssh remote. The scp-like form must name its user
 does not take. The ref follows the path, not the repository:
 `<repo>//<path>@<ref>`.
 
+A template is what a stack runs, so its repository is reached over https,
+ssh or a local path (an absolute path or `file://`); a plaintext transport
+(`http://`, `git://`) is refused. A stack records the ref it was made from
+(see [The template a stack records](#the-template-a-stack-records)), so a ref
+that carries a credential is refused in every form, before anything is
+cloned: a password or a user in an https URL, a GitHub URL included, and a
+query or fragment (other than a GitHub URL's `?ref=`). `ANGEE_TEMPLATE_REGISTRY`
+is read the same way: an `owner/name`, an ssh remote such as
+`git@github.com:acme/templates.git`, an https URL or a local path, with no
+credential and no `@<ref>`.
+
 A relative path such as `./templates/stacks/dev` is not a template
 reference: name the template (`stacks/dev`) or pass an absolute path. An
 `@<ref>` pin cannot contain `/`; for a branch such as `feature/x`, use a
@@ -314,9 +325,13 @@ _angee:
 ```
 
 - **Refs.** An entry's `template` is a [template reference](#template-references)
-  or a path relative to the directory of the template that chains it; for a
-  template that came from a repository, that is its checkout, so a remote
-  template's own relative refs stay inside its repository.
+  or a path relative to the directory of the template that chains it. A
+  template fetched from a repository (the registry, a `<repo>//<path>` ref,
+  a GitHub URL) is confined to it: a relative ref that leaves its checkout,
+  directly or through a symlink, is refused, and so is an absolute path or a
+  `file://` repository. What it reaches on the machine is what a name
+  resolves to, as for your own refs. A local template's relative refs may
+  leave its directory.
 - **Inputs.** A chained template inherits every input of the template that
   chains it. The entry's `inputs`, substituted with `${inputs.*}` against
   the chaining template's inputs, override them, and the chained template's
@@ -326,9 +341,12 @@ _angee:
   same way, its layers before it: a product template chaining `stacks/dev`
   renders `projects/web`, then `stacks/dev`, then its own files. A later
   layer overwrites an earlier one's file. A chain that reaches a template
-  it is already inside (the same directory, or the same repository at the
-  same ref) is refused, and so is one deeper than 8 templates; the error
-  names the chain.
+  it is already inside is refused, and so is one deeper than 8 templates;
+  the error names the chain once. A local template is the same template as
+  another when their directories are, symlinks resolved; a template from a
+  repository when the repository is, in any spelling or transport
+  (`acme/shop`, `git@github.com:acme/shop.git`), at any ref, and the path in
+  it is.
 - **Where each renders.** `chain_root`, and an entry's `root`, place a
   chained template below the directory the template chaining it renders
   into, at every level.
@@ -344,13 +362,17 @@ _angee:
   an earlier one's. Its `_angee.ensure` invariants are the ones an update
   applies.
 
-`--input` and the input form set the questions of the template the command
-names. A chained template's input gets its value from the levels above it,
-by inheritance or an entry, and otherwise its own default. An `--input` for
-a name the outermost template does not ask still reaches the chain, but no
-answers file records it, so a later `stack update --template` renders that
-input from the chain again: make it a question of the outermost template, or
-an entry's input.
+`--input`, `--answers` and the input form set the questions of the template
+the command names, and only those: its answers file is the one an update
+replays, so an input it does not declare would reach the chain at this
+render and not at the next. Such an input is refused, at init and at
+update, naming the template that would have to declare it. A product
+template declares the inputs it leaves open (and marks one `immutable` to
+keep a chained template's immutable input fixed), or sets them in a chain
+entry. A chained template's input gets its value from the levels above it,
+by inheritance or an entry, and otherwise its own default. (An empty
+`repositories` or `extra_sources` list is still taken by a template that
+declares none: it asks for nothing.)
 
 ### The template a stack records
 
@@ -363,21 +385,32 @@ template:
   answers_file: .copier-answers.stack.yml
 ```
 
-`active` is the reference as it was given, pinned as it was given: a name
-is recorded with its kind (`dev` as `stacks/dev`, `dev@v1` as
-`stacks/dev@v1`), and every other form as written. `answers_file` is the
-answers file that template's Copier writes (`_answers_file`). When the
-template chains others, these name the outermost one, the one the command
-named, and not the template whose `angee.yaml` the stack's manifest is.
+`active` is a reference that resolves, from the stack's root, to the
+template init rendered, as `stack update --template` resolves it:
+
+- a repository ref or a GitHub URL, as given, pin included;
+- a registry name with its kind and its pin (`dev@v1` as `stacks/dev@v1`).
+  An unpinned name resolves locally first, so when a local template other
+  than the registry's answers it from the stack's root, the registry
+  template is recorded by its repository ref instead
+  (`https://github.com/ang-ee/angee-django.git//templates/stacks/dev`);
+- a local template by its name when the name resolves from the stack's root
+  to the same directory (through the stack's `templates` link, say), and
+  otherwise by its absolute path: a name found only where the command ran
+  would not be found again;
+- an absolute path as given.
+
+`answers_file` is the answers file that template's Copier writes
+(`_answers_file`). When the template chains others, these name the
+outermost one, the one the command named, and not the template whose
+`angee.yaml` the stack's manifest is.
 
 `angee stack update --template` re-renders that template at that ref, its
 whole chain with it, replaying the recorded answers, which flow down the
-chain as at init. A name re-resolves from the [local search paths](#local-resolution)
-first, so an unpinned `stacks/dev` follows the checkout the stack's
-`templates` link points at; a pinned ref, a repository and an absolute path
-re-render exactly what they name. To move the stack to another ref of the
-same template, edit `template.active` (`…/stacks/dev@v0.4.0`) and run
-`angee stack update --template`; the update records the new ref.
+chain as at init. To move the stack to another ref of the same template,
+edit `template.active` (`…/stacks/dev@v0.4.0`) and run
+`angee stack update --template`; the update records the new ref and reports
+`~ template`.
 
 ### A product stack template
 

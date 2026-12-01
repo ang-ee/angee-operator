@@ -102,11 +102,13 @@ func (p *Platform) buildWorkspaceRenderPlan(workspacePath, templatePath string, 
 	}, nil
 }
 
-// buildStackRenderPlan plans a stack render. inputs holds every input of the
-// render. recorded holds those a template update replays from the stack's
-// copier answers; stack init passes none.
-func (p *Platform) buildStackRenderPlan(ctx context.Context, templatePath, target string, inputs, recorded copierx.Inputs, statePath string) (copierx.RenderPlan, []stackDocument, error) {
-	layers, documents, err := p.buildStackChainLayers(ctx, templatePath, target, inputs, recorded)
+// buildStackRenderPlan plans a stack render of source, the template the
+// command names. inputs holds every input of the render. recorded holds those
+// a template update replays from the stack's copier answers; stack init
+// passes none.
+func (p *Platform) buildStackRenderPlan(ctx context.Context, source templateSource, target string, inputs, recorded copierx.Inputs, statePath string) (copierx.RenderPlan, []stackDocument, error) {
+	templatePath := source.Path
+	layers, documents, err := p.buildStackChainLayers(ctx, source, target, inputs, recorded)
 	if err != nil {
 		return copierx.RenderPlan{}, nil, err
 	}
@@ -169,13 +171,13 @@ const maxStackChainDepth = 8
 // stackChainLevel is a stack template whose `_angee.chain` is expanded into
 // render layers: the template a render names, or one chained below it.
 type stackChainLevel struct {
-	// template is the template's directory.
-	template string
-	// trail names the templates from the outermost down to this one, the
-	// outermost by its directory and each chained one by its ref as written.
+	// source is the template, and where it came from.
+	source templateSource
+	// trail names the templates from the outermost down to this one, each by
+	// its ref as written.
 	trail []string
-	// identities holds the identity (chainTemplateIdentity) of each template
-	// on trail, which a chained template must not repeat.
+	// identities holds the identity (templateSource.identity) of each
+	// template on trail, which a chained template must not repeat.
 	identities []string
 	// inputs are the template's merged inputs before path resolution: what
 	// its chain entries substitute, and what each template it chains inherits.
@@ -199,8 +201,21 @@ type stackChainExpansion struct {
 	documents map[string]stackDocument
 }
 
-func (p *Platform) buildStackChainLayers(ctx context.Context, stackTemplatePath, target string, stackInputs, recorded copierx.Inputs) ([]copierx.RenderLayer, map[string]stackDocument, error) {
-	stackPathInputs, err := copierx.PathInputNames(stackTemplatePath)
+// stackChainError is a template in a stack template's chain that could not be
+// planned, named by the chain that reaches it, once however deep it is.
+type stackChainError struct {
+	trail []string
+	err   error
+}
+
+func (e *stackChainError) Error() string {
+	return fmt.Sprintf("stack template chain %s: %v", strings.Join(e.trail, " -> "), e.err)
+}
+
+func (e *stackChainError) Unwrap() error { return e.err }
+
+func (p *Platform) buildStackChainLayers(ctx context.Context, source templateSource, target string, stackInputs, recorded copierx.Inputs) ([]copierx.RenderLayer, map[string]stackDocument, error) {
+	stackPathInputs, err := copierx.PathInputNames(source.Path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -215,11 +230,15 @@ func (p *Platform) buildStackChainLayers(ctx context.Context, stackTemplatePath,
 			resolved[key] = value
 		}
 	}
+	top := source.Ref
+	if top == "" {
+		top = source.Path
+	}
 	expansion := &stackChainExpansion{platform: p, target: target, documents: map[string]stackDocument{}}
 	err = expansion.expand(ctx, stackChainLevel{
-		template:   stackTemplatePath,
-		trail:      []string{stackTemplatePath},
-		identities: []string{chainTemplateIdentity(stackTemplatePath)},
+		source:     source,
+		trail:      []string{top},
+		identities: []string{source.identity()},
 		inputs:     stackInputs,
 		resolved:   resolved,
 		layer:      "chain",
@@ -234,40 +253,43 @@ func (p *Platform) buildStackChainLayers(ctx context.Context, stackTemplatePath,
 // chain first, then the chained template, as the template a render names is
 // rendered after its chain. A chained template inherits every input of level,
 // its entry's inputs override them, and its own defaults fill the rest; its
-// relative refs resolve against its own directory, its `chain_root` and an
-// entry's `root` against the directory it renders into.
+// relative refs resolve against its own directory (resolveChainTemplate), its
+// `chain_root` and an entry's `root` against the directory it renders into.
 func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel) error {
-	metadata, err := copierx.ReadMetadata(level.template)
+	metadata, err := copierx.ReadMetadata(level.source.Path)
 	if err != nil {
-		return err
+		return &stackChainError{trail: level.trail, err: err}
 	}
 	subCtx := substitute.Context{Inputs: level.inputs}
 	chainRoot := metadata.ChainRoot
 	if chainRoot != "" {
 		if chainRoot, err = substitute.Resolve(chainRoot, subCtx); err != nil {
-			return fmt.Errorf("resolve chain_root: %w", err)
+			return &stackChainError{trail: level.trail, err: fmt.Errorf("chain_root: %w", err)}
 		}
 	}
 	for index, entry := range metadata.Chain {
 		if entry.Template == "" {
 			continue
 		}
+		trail := append(slices.Clone(level.trail), entry.Template)
+		fail := func(err error) error { return &stackChainError{trail: trail, err: err} }
 		templateRef, err := substitute.Resolve(entry.Template, subCtx)
 		if err != nil {
-			return fmt.Errorf("chained template %q: %w", entry.Template, err)
+			return fail(err)
 		}
-		chainTemplate, err := e.platform.resolveChainTemplate(ctx, level.template, templateRef)
+		trail[len(trail)-1] = templateRef
+		chained, err := e.platform.resolveChainTemplate(ctx, level.source, templateRef)
 		if err != nil {
-			return fmt.Errorf("resolve chained template %q: %w", entry.Template, err)
+			return fail(err)
 		}
-		trail := append(slices.Clone(level.trail), templateRef)
-		identity := chainTemplateIdentity(chainTemplate)
+		identity := chained.identity()
 		if slices.Contains(level.identities, identity) {
-			return fmt.Errorf("stack template chain reaches %q again: %s", templateRef, strings.Join(trail, " -> "))
+			return fail(fmt.Errorf("reaches %q again", templateRef))
 		}
 		if len(trail)-1 > maxStackChainDepth {
-			return fmt.Errorf("stack template chain is deeper than %d templates: %s", maxStackChainDepth, strings.Join(trail, " -> "))
+			return fail(fmt.Errorf("is deeper than %d templates", maxStackChainDepth))
 		}
+		chainTemplate := chained.Path
 		// The entry's inputs, substituted against level's, are new to this
 		// layer. A repository list among them is read as --repository reads
 		// one, and refused when the chained template takes no such list.
@@ -275,12 +297,12 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 		for key, value := range entry.Inputs {
 			resolved, err := substitute.Resolve(value, subCtx)
 			if err != nil {
-				return fmt.Errorf("chained template %q input %q: %w", entry.Template, key, err)
+				return fail(fmt.Errorf("input %q: %w", key, err))
 			}
 			set[key] = resolved
 		}
 		if err := canonicalizeRepositoryInputs(templateRef, chainTemplate, set, false); err != nil {
-			return fmt.Errorf("chained template %q: %w", entry.Template, err)
+			return fail(err)
 		}
 		renderInputs := maps.Clone(level.inputs)
 		maps.Copy(renderInputs, set)
@@ -293,22 +315,22 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 		destRoot := chainRoot
 		if entry.Root != "" {
 			if destRoot, err = substitute.Resolve(entry.Root, subCtx); err != nil {
-				return fmt.Errorf("chained template %q root: %w", entry.Template, err)
+				return fail(fmt.Errorf("root: %w", err))
 			}
 		}
 		layerRoot := filepath.Join(level.destRoot, filepath.FromSlash(destRoot))
 		merged, err := copierx.TemplateInputs(chainTemplate, renderInputs)
 		if err != nil {
-			return fmt.Errorf("chained template %q inputs: %w", entry.Template, err)
+			return fail(fmt.Errorf("inputs: %w", err))
 		}
-		// Lists it inherits or defaults are read the same way; one it does
-		// not declare is passed on as it is.
+		// A list among its own defaults is read the same way; one it inherits
+		// without declaring it is passed on as it is.
 		if err := canonicalizeRepositoryInputs(templateRef, chainTemplate, merged, true); err != nil {
-			return fmt.Errorf("chained template %q: %w", entry.Template, err)
+			return fail(err)
 		}
 		layer := fmt.Sprintf("%s-%d", level.layer, index)
 		if err := e.expand(ctx, stackChainLevel{
-			template:   chainTemplate,
+			source:     chained,
 			trail:      trail,
 			identities: append(slices.Clone(level.identities), identity),
 			inputs:     merged,
@@ -316,12 +338,12 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 			destRoot:   layerRoot,
 			layer:      layer,
 		}); err != nil {
-			return fmt.Errorf("chained template %q: %w", entry.Template, err)
+			return err
 		}
 		dest := filepath.Join(e.target, layerRoot)
 		renderInputsResolved, err := resolveUnrecordedPathInputs(chainTemplate, merged, resolved, dest)
 		if err != nil {
-			return fmt.Errorf("chained template %q inputs: %w", entry.Template, err)
+			return fail(fmt.Errorf("inputs: %w", err))
 		}
 		e.layers = append(e.layers, copierx.RenderLayer{
 			Name:     layer,
@@ -335,23 +357,12 @@ func (e *stackChainExpansion) expand(ctx context.Context, level stackChainLevel)
 		if emitsStackManifest(chainTemplate) {
 			path, err := stackDocumentPath(e.target, dest, merged)
 			if err != nil {
-				return fmt.Errorf("chained template %q manifest: %w", entry.Template, err)
+				return fail(fmt.Errorf("manifest: %w", err))
 			}
 			e.documents[path] = stackDocument{Path: path, Template: chainTemplate}
 		}
 	}
 	return nil
-}
-
-// chainTemplateIdentity is what tells two chained templates apart: the
-// template's directory with its symlinks resolved. A remote ref resolves to a
-// checkout per repository and ref, so one repository at two refs is two
-// templates.
-func chainTemplateIdentity(templatePath string) string {
-	if resolved, err := filepath.EvalSymlinks(templatePath); err == nil {
-		return resolved
-	}
-	return filepath.Clean(templatePath)
 }
 
 func stackDocumentPath(planTarget, layerTarget string, inputs copierx.Inputs) (string, error) {

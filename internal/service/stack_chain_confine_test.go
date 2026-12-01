@@ -1,0 +1,303 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ang-ee/angee-operator/internal/copierx"
+)
+
+// writeTemplateRepository writes a git repository at dir holding a stacks/dev
+// that chains chainRef, and returns dir. files are more of the repository's
+// files, by path; a value starting with "-> " is a symlink to the rest.
+func writeTemplateRepository(t *testing.T, dir, chainRef string, files map[string]string) string {
+	t.Helper()
+	writeChainTemplate(t, filepath.Join(dir, "templates", "stacks", "dev"), fmt.Sprintf(`_subdirectory: template
+_angee:
+  kind: stack
+  name: dev
+  chain:
+    - template: %q
+`, chainRef), map[string]string{"angee.yaml": "version: 1\nkind: stack\nname: dev\n"})
+	for rel, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if target, ok := strings.CutPrefix(content, "-> "); ok {
+			err = os.Symlink(target, path)
+		} else {
+			err = os.WriteFile(path, []byte(content), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitTemplateRepo(t, dir)
+	return dir
+}
+
+// A template fetched from a repository cannot reach a template outside its
+// checkout: not by a relative ref that leaves it (the review's probe), not
+// through a symlink inside it, not by an absolute path, and not by a local
+// file:// repository. The refusal names the chain, and nothing is rendered.
+func TestStackInitConfinesARepositoryTemplatesChainToItsCheckout(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	victim := writeChainTemplate(t, filepath.Join(t.TempDir(), "victim"), chainHostCopier, map[string]string{"VICTIM.txt": "outside the checkout\n"})
+	victimRepo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "victim.git"), "../../projects/web", map[string]string{
+		"templates/projects/web/copier.yml": chainHostCopier,
+	})
+	for _, tc := range []struct {
+		name, chainRef string
+		files          map[string]string
+		want           string
+	}{
+		{name: "a relative ref that leaves it", chainRef: strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(victim), "/"), want: "leaves the repository the template chaining it was fetched from"},
+		{name: "a symlink inside it", chainRef: "../linked", files: map[string]string{"templates/stacks/linked": "-> " + victim}, want: "leaves the repository the template chaining it was fetched from"},
+		{name: "an absolute path", chainRef: victim, want: "is a local path, which a template fetched from a repository cannot chain"},
+		{name: "a local repository", chainRef: "file://" + filepath.ToSlash(victimRepo) + "//templates/stacks/dev", want: "is a local repository, which a template fetched from a repository cannot chain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "evil.git"), tc.chainRef, tc.files)
+			ref := "file://" + filepath.ToSlash(repo) + "//templates/stacks/dev@main"
+			target := filepath.Join(t.TempDir(), "stack")
+			p, _ := New(t.TempDir())
+			_, err := p.StackInit(ctx, ref, target, nil, false)
+			wantChain := "stack template chain " + ref + " -> " + tc.chainRef + ": "
+			if err == nil || !strings.HasPrefix(strings.TrimPrefix(err.Error(), "Stack init: "), wantChain) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("StackInit error = %v, want it to start %q and contain %q", err, wantChain, tc.want)
+			}
+			if rendered, statErr := pathExistsNonEmpty(target); rendered || statErr != nil {
+				t.Fatalf("a refused chain rendered into its target: %v, %v", rendered, statErr)
+			}
+		})
+	}
+}
+
+// A local template's relative refs may leave its directory: the user keeps it.
+func TestRenderStackChainLetsALocalTemplateReferOutsideItsDirectory(t *testing.T) {
+	base := t.TempDir()
+	writeChainTemplate(t, filepath.Join(base, "elsewhere", "web"), chainHostCopier, map[string]string{"manage.py": "# host\n"})
+	product := writeChainTemplate(t, filepath.Join(base, "product", "stacks", "dev"), "_subdirectory: template\n_angee:\n  kind: stack\n  name: dev\n  chain:\n    - template: ../../../elsewhere/web\n", nil)
+	p, _ := New(base)
+	target := filepath.Join(base, "out")
+	if err := applyStackRenderPlan(context.Background(), p, product, target, copierx.Inputs{}); err != nil {
+		t.Fatalf("applyStackRenderPlan: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "manage.py")); err != nil {
+		t.Fatalf("manage.py: %v", err)
+	}
+}
+
+// An input the outermost template does not declare is refused, at init and
+// at update, naming the template that would have to declare it: its answers
+// are the ones an update replays, so the value would reach the chain once
+// and be dropped by the next update (the review's probe flipped docker to
+// process). One it declares is taken and replayed.
+func TestStackRefusesAnInputTheOutermostTemplateDoesNotDeclare(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	writeChainTemplate(t, filepath.Join(base, "dev"), `_subdirectory: template
+_templates_suffix: .jinja
+_answers_file: .copier-answers.stack.yml
+_angee:
+  kind: stack
+  name: dev
+runtime_mode:
+  type: str
+  default: process
+`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: x\n", "mode.txt.jinja": "{{ runtime_mode }}\n"})
+	product := writeChainTemplate(t, filepath.Join(base, "product"), `_subdirectory: template
+_answers_file: .copier-answers.product.yml
+_angee:
+  kind: stack
+  name: product
+  chain:
+    - template: ../dev
+project_name:
+  type: str
+  default: shop
+`, nil)
+	p, _ := New(base)
+	for _, input := range []string{"runtime_mode", "ANGEE_ROOT"} {
+		target := filepath.Join(base, "refused-"+input)
+		_, err := p.StackInit(ctx, product, target, map[string]string{input: "x"}, false)
+		var invalid *InvalidInputError
+		want := fmt.Sprintf("stack template %q declares no input %q", product, input)
+		if !errors.As(err, &invalid) || invalid.Field != input || !strings.Contains(err.Error(), want) {
+			t.Fatalf("StackInit(--input %s) error = %v, want an invalid %s input with %q", input, err, input, want)
+		}
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Fatalf("a refused init rendered %s: %v", target, statErr)
+		}
+	}
+	target := filepath.Join(base, "stack")
+	if _, err := p.StackInit(ctx, product, target, map[string]string{"project_name": "store"}, false); err != nil {
+		t.Fatalf("StackInit(declared input): %v", err)
+	}
+	stackPlatform, _ := New(target)
+	_, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{Inputs: map[string]string{"runtime_mode": "docker"}})
+	if err == nil || !strings.Contains(err.Error(), `declares no input "runtime_mode"`) {
+		t.Fatalf("update with an undeclared input: %v, want it refused", err)
+	}
+	if got := readChainFile(t, filepath.Join(target, "mode.txt")); got != "process\n" {
+		t.Fatalf("mode.txt after a refused update = %q", got)
+	}
+	if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{Inputs: map[string]string{"project_name": "store"}}); err != nil || result.Changed {
+		t.Fatalf("update with the declared input as recorded = %+v, %v; want up to date", result, err)
+	}
+}
+
+// No accepted form of template ref gets a credential into angee.yaml: a
+// GitHub URL, a repository URL and a registry override that carry one, or a
+// query string, are refused before anything is cloned or recorded, through
+// the repository grammar, and the refusal does not quote the credential.
+func TestTemplateRefsThatCarryCredentialsAreRefused(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	// git may reach no network here: a refusal happens before any clone.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	const secret = "ghp_SECRET123"
+	for ref, want := range map[string]string{
+		"https://bot:" + secret + "@github.com/acme/tpl/tree/main/templates/stacks/dev": "carries a password",
+		"https://" + secret + "@github.com/acme/tpl/tree/main/templates/stacks/dev":     "carries a user",
+		"https://github.com/acme/tpl/templates/stacks/dev?token=" + secret:              "takes no query other than ?ref=",
+		"https://bot:" + secret + "@github.com/acme/tpl.git//templates/stacks/dev":      "carries a password",
+	} {
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(t.TempDir())
+		_, err := p.StackInit(ctx, ref, target, nil, false)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), secret) {
+			t.Fatalf("StackInit(%s) error = %v, want a refusal containing %q and not the credential", strings.ReplaceAll(ref, secret, "***"), err, want)
+		}
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Fatalf("a refused ref rendered its target: %v", statErr)
+		}
+	}
+	t.Setenv(templateRegistryEnv, "https://angee:"+secret+"@127.0.0.1:1/registry.git")
+	p, _ := New(t.TempDir())
+	_, _, err := p.resolveTemplate(ctx, "dev@main", "stack")
+	if err == nil || !strings.Contains(err.Error(), templateRegistryEnv+`: repository "https://***@127.0.0.1:1/registry.git" carries a password`) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("a credential-bearing registry: %v", err)
+	}
+}
+
+// The registry override is read as --repository reads a repository, so an ssh
+// remote is cloned over ssh, and a plaintext transport is refused.
+func TestTemplateRegistryOverrideIsARepository(t *testing.T) {
+	for override, want := range map[string]string{
+		"":                                  defaultTemplateRegistry,
+		"acme/templates":                    "https://github.com/acme/templates.git",
+		"git@github.com:acme/templates.git": "git@github.com:acme/templates.git",
+		"https://git.example.com/t/tpl.git": "https://git.example.com/t/tpl.git",
+		"/srv/git/templates":                "/srv/git/templates",
+		"http://git.example.com/t/tpl.git":  "error: reached over http",
+		"git://git.example.com/t/tpl.git":   "error: reached over git",
+		"acme/templates@v1":                 "error: names a ref",
+	} {
+		t.Setenv(templateRegistryEnv, override)
+		got, err := templateRegistryRepo()
+		if want, isErr := strings.CutPrefix(want, "error: "); isErr {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("templateRegistryRepo(%q) = %q, %v; want an error containing %q", override, got, err, want)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Fatalf("templateRegistryRepo(%q) = %q, %v; want %q", override, got, err, want)
+		}
+	}
+}
+
+// A template repository is reached over https, ssh or a local path: a
+// plaintext transport, which an on-path attacker could answer with another
+// template, is refused.
+func TestTemplateRefsRefusePlaintextTransports(t *testing.T) {
+	for _, ref := range []string{"http://git.example.com/acme/tpl.git//stacks/dev", "git://git.example.com/acme/tpl.git//stacks/dev@v1"} {
+		base, _ := splitTemplateRefPin(ref)
+		_, _, ok, err := splitRepositoryTemplateRef(base)
+		if !ok || err == nil || !strings.Contains(err.Error(), "does not authenticate the server") {
+			t.Fatalf("splitRepositoryTemplateRef(%q) = ok %v, err %v; want a transport refusal", ref, ok, err)
+		}
+	}
+}
+
+// One repository is one template key whatever its transport or spelling, so a
+// template that chains itself by another spelling is a cycle at once, not
+// after a clone per level up to the depth limit.
+func TestRenderStackChainKeysARepositoryWhateverItsSpelling(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	base := t.TempDir()
+	for _, transport := range []string{"https", "ssh"} {
+		writeTemplateRepository(t, filepath.Join(base, transport, "framework.git"), "git@github.com:acme/framework.git//templates/stacks/dev", nil)
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+filepath.ToSlash(filepath.Join(base, "https"))+"/.insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
+	t.Setenv("GIT_CONFIG_KEY_1", "url.file://"+filepath.ToSlash(filepath.Join(base, "ssh"))+"/.insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_1", "git@github.com:acme/")
+	const ref = "acme/framework//templates/stacks/dev@main"
+	p, _ := New(t.TempDir())
+	_, err := p.StackInit(ctx, ref, filepath.Join(t.TempDir(), "stack"), nil, false)
+	want := "stack template chain " + ref + ` -> git@github.com:acme/framework.git//templates/stacks/dev: reaches "git@github.com:acme/framework.git//templates/stacks/dev" again`
+	if err == nil || strings.TrimPrefix(err.Error(), "Stack init: ") != want {
+		t.Fatalf("StackInit error = %v, want %q", err, want)
+	}
+	for _, pair := range [][2]string{
+		{"https://github.com/acme/framework.git", "git@github.com:acme/framework.git"},
+		{"ssh://git@github.com:22/acme/framework", "https://GitHub.com/acme/framework.git/"},
+	} {
+		if repositoryKey(pair[0]) != repositoryKey(pair[1]) {
+			t.Fatalf("repositoryKey(%q) = %q, repositoryKey(%q) = %q; want one key", pair[0], repositoryKey(pair[0]), pair[1], repositoryKey(pair[1]))
+		}
+	}
+}
+
+// A symlinked alias of a template is that template: the cycle is caught at
+// the alias, the first time the chain reaches it.
+func TestRenderStackChainKeysALocalTemplateBySymlinkResolvedDirectory(t *testing.T) {
+	base := t.TempDir()
+	a := writeChainTemplate(t, filepath.Join(base, "a"), "_subdirectory: template\n_angee:\n  kind: stack\n  name: a\n  chain:\n    - template: ../alias\n", nil)
+	if err := os.Symlink(a, filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := New(base)
+	err := applyStackRenderPlan(context.Background(), p, a, filepath.Join(base, "out"), copierx.Inputs{})
+	want := "stack template chain " + a + ` -> ../alias: reaches "../alias" again`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+// A chained template's own default repository list is read as --repository
+// reads one, as the outermost template's is, so the template loops over the
+// canonical entries.
+func TestRenderStackChainCanonicalizesAChainedTemplatesOwnDefaultList(t *testing.T) {
+	base := t.TempDir()
+	writeChainTemplate(t, filepath.Join(base, "web"), `_subdirectory: template
+_templates_suffix: .jinja
+_angee:
+  kind: stack
+  name: web
+repositories:
+  type: json
+  default: '["acme/angee-extra@v2"]'
+`, map[string]string{"repos.txt.jinja": "{% for r in repositories %}{{ r.name }} {{ r.repo }} {{ r.ref }}\n{% endfor %}"})
+	product := writeChainTemplate(t, filepath.Join(base, "product"), "_subdirectory: template\n_angee:\n  kind: stack\n  name: product\n  chain:\n    - template: ../web\n", nil)
+	p, _ := New(base)
+	target := filepath.Join(base, "out")
+	if err := applyStackRenderPlan(context.Background(), p, product, target, copierx.Inputs{}); err != nil {
+		t.Fatalf("applyStackRenderPlan: %v", err)
+	}
+	if got := readChainFile(t, filepath.Join(target, "repos.txt")); got != "angee-extra https://github.com/acme/angee-extra.git v2\n" {
+		t.Fatalf("repos.txt = %q", got)
+	}
+}

@@ -103,10 +103,14 @@ absolute path; names resolve from the local template search paths first and
 fall back to the template registry (ang-ee/angee-django, or
 `ANGEE_TEMPLATE_REGISTRY`). See
 [Template References](/cli/templates#template-references) for an example of
-each form. The stack records the template it was made from, pinned as it was
-given, in `template.active`, and `angee stack update --template` re-renders
-that template and the templates it chains; see
+each form. A ref that carries a credential, or reaches a repository over
+plaintext `http://` or `git://`, is refused. The stack records, in
+`template.active`, a ref that resolves to the template it was made from,
+pinned as it was given, and `angee stack update --template` re-renders that
+template and the templates it chains; see
 [The template a stack records](./templates.md#the-template-a-stack-records).
+An `--input` (or `--answers` value) the template does not declare is refused,
+at init and at update.
 
 ### Repositories
 

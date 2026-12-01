@@ -266,9 +266,10 @@ func TestRenderStackChainRefusesCyclesAndDeepChains(t *testing.T) {
 		product := writeChainTemplate(t, filepath.Join(base, "product"), chainTo("../a"), nil)
 		p, _ := New(base)
 		err := applyStackRenderPlan(context.Background(), p, product, filepath.Join(base, "out"), copierx.Inputs{})
-		want := `stack template chain reaches "../a" again: ` + product + " -> ../a -> ../b -> ../a"
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("err = %v, want it to contain %q", err, want)
+		// The chain is named once, however deep the refusal is.
+		want := "stack template chain " + product + ` -> ../a -> ../b -> ../a: reaches "../a" again`
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
 		}
 		if _, statErr := os.Stat(filepath.Join(base, "out")); !os.IsNotExist(statErr) {
 			t.Fatalf("a refused chain rendered into its target: %v", statErr)
@@ -285,9 +286,13 @@ func TestRenderStackChainRefusesCyclesAndDeepChains(t *testing.T) {
 		}
 		p, _ := New(base)
 		err := applyStackRenderPlan(context.Background(), p, filepath.Join(base, "t0"), filepath.Join(base, "out"), copierx.Inputs{})
-		want := fmt.Sprintf("stack template chain is deeper than %d templates: %s -> ../t1 -> ", maxStackChainDepth, filepath.Join(base, "t0"))
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasSuffix(err.Error(), fmt.Sprintf("-> ../t%d", maxStackChainDepth+1)) {
-			t.Fatalf("err = %v, want it to contain %q and end at t%d", err, want, maxStackChainDepth+1)
+		trail := []string{filepath.Join(base, "t0")}
+		for level := 1; level <= maxStackChainDepth+1; level++ {
+			trail = append(trail, fmt.Sprintf("../t%d", level))
+		}
+		want := fmt.Sprintf("stack template chain %s: is deeper than %d templates", strings.Join(trail, " -> "), maxStackChainDepth)
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
 		}
 		// One level less is the deepest chain taken.
 		if err := applyStackRenderPlan(context.Background(), p, filepath.Join(base, "t1"), filepath.Join(base, "ok"), copierx.Inputs{}); err != nil {
@@ -377,20 +382,119 @@ PROJECT_PATH:
 	}
 }
 
-// The stack records the template its init named, pinned as it was named: a
-// registry name kind-qualified with its pin, every other form as written.
-func TestStackTemplateRefKeepsThePinInitWasGiven(t *testing.T) {
-	for _, tc := range []struct{ given, active, want string }{
-		{"dev", "stacks/dev", "stacks/dev"},
-		{"dev@v0.3.0", "stacks/dev", "stacks/dev@v0.3.0"},
-		{"stacks/dev@main", "stacks/dev", "stacks/dev@main"},
-		{"acme/tpl//templates/stacks/dev@v1", "acme/tpl//templates/stacks/dev@v1", "acme/tpl//templates/stacks/dev@v1"},
-		{"/srv/templates/stacks/dev", "/srv/templates/stacks/dev", "/srv/templates/stacks/dev"},
+// The stack records a ref that resolves again, from the stack's root, to
+// the template its init resolved: a registry name with its kind and pin
+// unless a local template would answer it there, a repository ref as given,
+// and a local name only when it resolves to the same directory from the
+// stack's root, else the template's absolute path.
+func TestRecordedStackTemplateRefResolvesToTheSameTemplate(t *testing.T) {
+	base := t.TempDir()
+	stackRoot := filepath.Join(base, "stack")
+	checkout := filepath.Join(base, "cache", "repo")
+	registry := templateSource{Path: filepath.Join(checkout, "templates", "stacks", "dev"), Ref: "stacks/dev", Checkout: checkout, Repo: "https://github.com/ang-ee/angee-django.git", Registry: true}
+	elsewhere := writeChainTemplate(t, filepath.Join(base, "elsewhere", "stacks", "dev"), chainHostCopier, nil)
+	for _, tc := range []struct {
+		name, given string
+		source      templateSource
+		local       string // a template written at stackRoot/.templates/stacks/dev, or none
+		want        string
+	}{
+		{name: "a pinned registry name", given: "dev@v0.3.0", source: registry, want: "stacks/dev@v0.3.0"},
+		{name: "a registry name no local template answers", given: "dev", source: registry, want: "stacks/dev"},
+		{name: "a registry name another local template answers", given: "dev", source: registry, local: "other", want: "https://github.com/ang-ee/angee-django.git//templates/stacks/dev"},
+		{name: "a repository ref", given: "acme/tpl//templates/stacks/dev@v1", source: templateSource{Path: filepath.Join(checkout, "templates", "stacks", "dev"), Ref: "acme/tpl//templates/stacks/dev@v1", Checkout: checkout, Repo: "https://github.com/acme/tpl.git", Pin: "v1"}, want: "acme/tpl//templates/stacks/dev@v1"},
+		{name: "an absolute path", given: elsewhere, source: templateSource{Path: elsewhere, Ref: elsewhere}, want: elsewhere},
+		{name: "a local name the stack's root resolves elsewhere", given: "dev", source: templateSource{Path: elsewhere, Ref: "stacks/dev"}, local: "other", want: elsewhere},
+		{name: "a local name the stack's root does not resolve", given: "dev", source: templateSource{Path: elsewhere, Ref: "stacks/dev"}, want: elsewhere},
 	} {
-		if got := stackTemplateRef(tc.given, tc.active); got != tc.want {
-			t.Fatalf("stackTemplateRef(%q, %q) = %q, want %q", tc.given, tc.active, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			local := filepath.Join(stackRoot, ".templates", "stacks", "dev")
+			if err := os.RemoveAll(filepath.Join(stackRoot, ".templates")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.local != "" {
+				writeChainTemplate(t, local, chainHostCopier, nil)
+			}
+			if got := recordedStackTemplateRef(tc.source, tc.given, stackRoot); got != tc.want {
+				t.Fatalf("recordedStackTemplateRef(%q) = %q, want %q", tc.given, got, tc.want)
+			}
+		})
 	}
+}
+
+// A local stack template that renders `active: {{ _src_path }}` and is found
+// by name under the root a command ran from, not the stack's, is recorded by
+// its absolute path, so the stack's update finds it again (it found nothing
+// when the name was recorded). A name the stack's own `templates` link
+// resolves to the same template is recorded as the name.
+func TestStackInitRecordsANameOnlyWhenTheStackResolvesItToTheSameTemplate(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	// An empty registry: a name the stack cannot resolve locally is missing.
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "other"), chainHostCopier, nil)
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+
+	t.Run("instance flavour", func(t *testing.T) {
+		base := t.TempDir()
+		local := writeChainTemplate(t, filepath.Join(base, ".templates", "stacks", "local"), `_subdirectory: template
+_templates_suffix: .jinja
+_answers_file: .copier-answers.stack.yml
+_angee:
+  kind: stack
+  name: local
+`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: inst\ntemplate:\n  active: {{ _src_path }}\n  answers_file: .copier-answers.stack.yml\n"})
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(base)
+		if _, err := p.StackInit(ctx, "local", target, nil, false); err != nil {
+			t.Fatalf("StackInit: %v", err)
+		}
+		if stack := loadStackAt(t, target); stack.Template == nil || stack.Template.Active != local {
+			t.Fatalf("template = %+v, want active %s", stack.Template, local)
+		}
+		stackPlatform, _ := New(target)
+		if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{}); err != nil || result.Changed {
+			t.Fatalf("update = %+v, %v; want up to date", result, err)
+		}
+	})
+	t.Run("through the stack's templates link", func(t *testing.T) {
+		base := t.TempDir()
+		templates := filepath.Join(base, "framework", "templates")
+		dev := writeChainTemplate(t, filepath.Join(templates, "stacks", "dev"), `_subdirectory: template
+_templates_suffix: .jinja
+_preserve_symlinks: true
+_angee:
+  kind: stack
+  name: dev
+`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: dev\n"})
+		if err := os.Symlink(templates, filepath.Join(dev, "template", "templates")); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(filepath.Join(base, "framework"))
+		if _, err := p.StackInit(ctx, "dev", target, nil, false); err != nil {
+			t.Fatalf("StackInit: %v", err)
+		}
+		if stack := loadStackAt(t, target); stack.Template == nil || stack.Template.Active != "stacks/dev" {
+			t.Fatalf("template = %+v, want active stacks/dev", stack.Template)
+		}
+		stackPlatform, _ := New(target)
+		if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{}); err != nil || result.Changed {
+			t.Fatalf("update = %+v, %v; want up to date", result, err)
+		}
+		// Without the link, the stack's root would not find the name: its path is recorded.
+		if err := os.Remove(filepath.Join(dev, "template", "templates")); err != nil {
+			t.Fatal(err)
+		}
+		bare := filepath.Join(t.TempDir(), "bare")
+		if _, err := p.StackInit(ctx, "dev", bare, nil, false); err != nil {
+			t.Fatalf("StackInit without the link: %v", err)
+		}
+		if stack := loadStackAt(t, bare); stack.Template == nil || stack.Template.Active != dev {
+			t.Fatalf("template without the link = %+v, want active %s", stack.Template, dev)
+		}
+	})
 }
 
 // A stack made from a pinned registry name records the pin, so its update

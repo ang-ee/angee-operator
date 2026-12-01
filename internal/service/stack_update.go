@@ -77,6 +77,9 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
+	if err := refuseUndeclaredTemplateInputs(origin.Ref, templatePath, given); err != nil {
+		return StackUpdateTemplateResult{}, err
+	}
 	if err := validateImmutableTemplateInputs(origin.Ref, templatePath, answers, given); err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
@@ -109,7 +112,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
-	plan, stackDocuments, err := p.buildStackRenderPlan(ctx, templatePath, renderTarget, mergedInputs, recorded, renderPlanStatePath(p.root, "stack", ""))
+	plan, stackDocuments, err := p.buildStackRenderPlan(ctx, origin.Source, renderTarget, mergedInputs, recorded, renderPlanStatePath(p.root, "stack", ""))
 	if err != nil {
 		return StackUpdateTemplateResult{}, err
 	}
@@ -314,6 +317,7 @@ func stackUpdateSkipPatterns(renderTarget, stackRoot string, patterns []string) 
 type stackTemplateOrigin struct {
 	Ref          string
 	Path         string
+	Source       templateSource
 	RenderTarget string
 	Answers      copierx.Inputs
 }
@@ -370,11 +374,11 @@ func (p *Platform) resolveStackTemplateOrigin(ctx context.Context) (stackTemplat
 		}
 	}
 
-	templatePath, _, err := p.resolveTemplate(ctx, ref, "stack")
+	source, err := p.resolveTemplateSource(ctx, ref, "stack")
 	if err != nil {
 		return stackTemplateOrigin{}, err
 	}
-	return stackTemplateOrigin{Ref: ref, Path: templatePath, RenderTarget: renderTarget, Answers: answers}, nil
+	return stackTemplateOrigin{Ref: ref, Path: source.Path, Source: source, RenderTarget: renderTarget, Answers: answers}, nil
 }
 
 func decodeStackDocument(data []byte) (*manifest.Stack, error) {
@@ -524,6 +528,9 @@ func overlayMap[V any](ours, theirs map[string]V) map[string]V {
 // applied (e.g. a preserved port value shows no change).
 func summarizeStackChanges(ours, merged *manifest.Stack) []string {
 	var changes []string
+	if merged.Template != nil && (ours.Template == nil || *ours.Template != *merged.Template) {
+		changes = append(changes, fmt.Sprintf("~ template (active %s, answers_file %s)", merged.Template.Active, merged.Template.AnswersFile))
+	}
 	if ours.VCS != merged.VCS {
 		changes = append(changes, fmt.Sprintf("~ vcs (%s to %s)", cmp.Or(ours.VCS, `""`), cmp.Or(merged.VCS, `""`)))
 	}

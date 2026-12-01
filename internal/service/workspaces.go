@@ -2721,14 +2721,21 @@ func (p *Platform) workspaceName(metadata copierx.Metadata, explicit string, inp
 }
 
 func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path, activeRef string, retErr error) {
+	source, err := p.resolveTemplateSource(ctx, ref, kind)
+	return source.Path, source.Ref, err
+}
+
+// resolveTemplateSource resolves a template ref to its directory, and says
+// where that came from (templateSource).
+func (p *Platform) resolveTemplateSource(ctx context.Context, ref, kind string) (source templateSource, retErr error) {
 	finish := logctx.Step(ctx, "resolving template "+logctx.RedactURL(ref))
 	defer func() { finish(retErr) }()
 	if ref == "" {
-		return "", "", fmt.Errorf("template reference is empty")
+		return templateSource{}, fmt.Errorf("template reference is empty")
 	}
 	base, pin := splitTemplateRefPin(ref)
 	if repoURL, subpath, ok, err := splitRepositoryTemplateRef(base); err != nil {
-		return "", "", err
+		return templateSource{}, err
 	} else if ok {
 		return p.resolveRepositoryTemplate(ctx, ref, repoURL, subpath, pin)
 	}
@@ -2737,9 +2744,9 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 	}
 	if filepath.IsAbs(ref) {
 		if _, err := os.Stat(ref); err != nil {
-			return "", "", err
+			return templateSource{}, err
 		}
-		return ref, ref, nil
+		return templateSource{Path: ref, Ref: ref}, nil
 	}
 	if pin != "" || strings.Contains(base, "//") {
 		// A pinned ref never resolves locally — it names a registry state, so
@@ -2747,22 +2754,50 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 		// `//` ref of no repository form with the forms it takes.
 		return p.resolveRegistryTemplate(ctx, ref, kind)
 	}
+	kindRef, err := templateKindRef(ref, kind)
+	if err != nil {
+		return templateSource{}, err
+	}
+	cwd, _ := os.Getwd()
+	if candidate := localTemplate(p.root, cwd, ref, kindRef); candidate != "" {
+		return templateSource{Path: candidate, Ref: kindRef}, nil
+	}
+	// Every local candidate missed: fall through to the template registry so a
+	// clean machine resolves the conventional names remotely.
+	source, err = p.resolveRegistryTemplate(ctx, ref, kind)
+	if err != nil {
+		return templateSource{}, registryFallbackError(ref, err)
+	}
+	return source, nil
+}
+
+// templateKindRef is a template name with its kind spelled out: `dev` is
+// `stacks/dev` for kind stack. A name of another kind is refused.
+func templateKindRef(ref, kind string) (string, error) {
 	family := kind + "s"
 	kindRef := ref
 	if !strings.Contains(ref, "/") {
 		kindRef = family + "/" + ref
 	}
 	if !strings.HasPrefix(kindRef, family+"/") {
-		return "", "", templateKindError(ref, kind)
+		return "", templateKindError(ref, kind)
 	}
+	return kindRef, nil
+}
+
+// localTemplate is the first local template directory a name resolves to,
+// or "": under root (its .templates, templates and itself), the .templates of
+// root's ancestors, then, when cwd is given and is not root, under cwd and its
+// ancestors.
+func localTemplate(root, cwd, ref, kindRef string) string {
 	candidates := []string{
-		filepath.Join(p.root, ".templates", kindRef),
-		filepath.Join(p.root, "templates", kindRef),
-		filepath.Join(p.root, kindRef),
-		filepath.Join(p.root, ref),
+		filepath.Join(root, ".templates", kindRef),
+		filepath.Join(root, "templates", kindRef),
+		filepath.Join(root, kindRef),
+		filepath.Join(root, ref),
 	}
-	candidates = append(candidates, ancestorTemplatePaths(p.root, kindRef)...)
-	if cwd, err := os.Getwd(); err == nil && cwd != p.root {
+	candidates = append(candidates, ancestorTemplatePaths(root, kindRef)...)
+	if cwd != "" && cwd != root {
 		candidates = append(candidates,
 			filepath.Join(cwd, ".templates", kindRef),
 			filepath.Join(cwd, "templates", kindRef),
@@ -2776,16 +2811,10 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 		}
 		seen[candidate] = true
 		if _, err := os.Stat(filepath.Join(candidate, "copier.yml")); err == nil {
-			return candidate, kindRef, nil
+			return candidate
 		}
 	}
-	// Every local candidate missed: fall through to the template registry so a
-	// clean machine resolves the conventional names remotely.
-	path, activeRef, err := p.resolveRegistryTemplate(ctx, ref, kind)
-	if err != nil {
-		return "", "", registryFallbackError(ref, err)
-	}
-	return path, activeRef, nil
+	return ""
 }
 
 // ancestorTemplatePaths walks up from start (exclusive) and returns

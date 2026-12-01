@@ -16,10 +16,11 @@ latest tag.
   it rendered `stacks/dev`'s files alone. At every level a chained template
   inherits the chaining template's inputs, its entry's `inputs` override
   them, its own defaults fill the rest, its relative refs resolve against
-  its own directory (a remote template's checkout), and `chain_root` and
-  `root` place it below the directory the chaining template renders into.
-  A chain that reaches a template it is already inside, or is deeper than
-  8 templates, is refused with the chain named. When several layers render
+  its own directory, and `chain_root` and `root` place it below the
+  directory the chaining template renders into. A chain that reaches a
+  template it is already inside (one directory, symlinks resolved, or one
+  repository path in any spelling, transport or ref), or is deeper than 8
+  templates, is refused, naming the chain once. When several layers render
   one `angee.yaml`, the last to render it owns it. See *Chained stack
   templates* in the templates guide, with a product stack template example.
 - **A template in any repository, cloned over its own transport.** A
@@ -28,44 +29,81 @@ latest tag.
   `owner/name` over https as before, `git@github.com:owner/name.git` over
   ssh, so a private repository reached with your ssh key and no https
   credentials works (`angee init -t git@github.com:acme/shop.git//templates/stacks/dev`),
-  and any URL with a scheme as written. The scp-like form must name its
-  user, since `gh:owner/name` is Copier's shorthand, which stays refused
-  with the accepted forms. A repository pinned before the `//`, or one
-  that carries credentials, is refused without quoting them.
+  and an https, ssh or local (`file://`) URL as written. The scp-like form
+  must name its user, since `gh:owner/name` is Copier's shorthand, which
+  stays refused with the accepted forms. A repository pinned before the
+  `//` is refused.
 
 ### Changed
 
-- **A stack records the template it was made from, pinned.** `angee init`
-  and `angee stack init` write `template.active` and
-  `template.answers_file` themselves, over what the template renders:
-  the ref they were given (a registry name kind-qualified, with its pin:
-  `dev@v0.3.0` is `stacks/dev@v0.3.0`; every other form as written) and
-  that template's `_answers_file`. `stack update --template` re-renders
-  exactly that, and keeps recording it. So a stack made from
+- **A stack records the template it was made from, by a ref that finds it
+  again.** `angee init` and `angee stack init` write `template.active` and
+  `template.answers_file` themselves, over what the template renders: the
+  outermost template's `_answers_file`, and a ref that resolves from the
+  stack's root to the template init rendered. A repository ref or GitHub
+  URL is recorded as given, pin included; a registry name with its kind and
+  pin (`dev@v0.3.0` is `stacks/dev@v0.3.0`), or by its repository ref when
+  a local template would answer the unpinned name from the stack's root; a
+  local template by its name only when the name resolves from the stack's
+  root to the same directory (through its `templates` link, say), and
+  otherwise by its absolute path; an absolute path as given. `stack update
+  --template` re-renders exactly that, its chain with it, from the
+  outermost template's answers, keeps recording it, and reports
+  `~ template` when it changes. So a stack made from
   `ang-ee/angee-django//templates/stacks/dev@v0.3.0` re-renders `v0.3.0`,
-  not the registry's current `stacks/dev`, and a stack made from a product
-  template that chains `stacks/dev` re-renders the product template, its
-  chain with it, from the product's answers. A stack made from an absolute
-  path records that path. Move a stack to another ref by editing
-  `template.active` and running `stack update --template`. **Upgrade:**
-  existing stacks keep the template their manifest records (or, with
-  none, their answers file's `_src_path`); the first `stack update
-  --template` writes both fields where the manifest left one out, and
-  reports the manifest changed.
+  not the registry's current `stacks/dev`, and one made from a product
+  template re-renders the product template. Move a stack to another ref by
+  editing `template.active` and running `stack update --template`.
+  - A framework stack made with `-t dev` from inside a framework checkout,
+    whose `templates` link does not resolve yet, now records the
+    checkout's absolute path where it recorded `stacks/dev`; one made from
+    the registry still records `stacks/dev`. An instance stack
+    (`stacks/local`), which rendered its own `_src_path`, keeps recording
+    a path that its updates find.
+  - **Upgrade:** existing stacks keep the template their manifest records
+    (or, with none, their answers file's `_src_path`); the first `stack
+    update --template` writes both fields where the manifest left one out,
+    and reports `~ template`.
+- **An input the stack template does not declare is refused.** An
+  `--input`, an `--answers` value or an API input that the template the
+  command names declares no input of is refused at `init`, `stack init`
+  and `stack update --template`, naming the template that would have to
+  declare it. Only that template's answers are replayed, so such a value
+  reached the templates it chains at init and was dropped by the next
+  update (a stack could flip from `runtime_mode: docker` to `process`). A
+  product template declares the inputs it leaves open, or sets them in a
+  chain entry. An empty `repositories` or `extra_sources` list is still
+  taken by a template that declares none.
 - **A chain entry's repository list is read as `--repository` reads one.**
   A `repositories` or `extra_sources` value a chain entry sets is checked
-  and put into the canonical `{name, ref, repo, ssh}` form, so a product
-  writes `'["git@github.com:acme/shop.git"]'` or `'["acme/shop@v2"]'`. An
-  entry that sets one for a template that declares no such input is
-  refused; a list a chained template inherits without declaring it is
-  passed on.
+  and put into the canonical `{name, ref, repo, ssh}` form, and so is a
+  chained template's own default list, so a product writes
+  `'["git@github.com:acme/shop.git"]'` or `'["acme/shop@v2"]'`. An entry
+  that sets one for a template that declares no such input is refused; a
+  list a chained template inherits without declaring it is passed on.
+- **A template fetched from a repository is confined to it.** Its chain's
+  relative refs may not leave its checkout, directly or through a symlink,
+  and it may chain no local template by absolute path or `file://`
+  repository; the refusal names the chain. Local templates keep their
+  `..` refs.
 
 ### Fixed
 
+- **No template ref writes a credential into `angee.yaml`.** A GitHub URL
+  with a user or password, or a query other than `?ref=`, an https
+  `<repo>//` URL with userinfo, and an `ANGEE_TEMPLATE_REGISTRY` that
+  carries one, are refused before anything is cloned or recorded, through
+  the repository grammar, without quoting the credential. Template
+  repositories over plaintext `http://` or `git://` are refused too.
+- **`ANGEE_TEMPLATE_REGISTRY` takes any repository.** It is read as
+  `--repository` reads one, so `git@github.com:acme/templates.git` is
+  cloned over ssh; it used to become
+  `https://github.com/git@github.com:acme/templates.git.git`.
 - **An empty imported secret is refused.** An `import: env:<NAME>` whose
   variable is set but empty, as pressing Enter at a `read -rs` prompt
   leaves it, was stored as the secret for good. It now fails as an unset
-  one does, naming the variable, and stores nothing.
+  one does, naming the variable, and stores nothing. A secret a stack
+  already stored empty is kept: set it with `angee secret set <name>`.
 
 ## v0.28.0 — 2026-11-18
 

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -57,7 +59,73 @@ type repositoryEntry struct {
 var (
 	repositorySchemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 	repositoryNameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	// gitHubOwnerRE and gitHubRepoRE match GitHub owner and repository
+	// names; a repository may start with a dot, as `.github` does.
+	gitHubOwnerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	gitHubRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
+
+// repositoryForm is how a repository is written, which decides how
+// parseRepositoryURL reads it and the transport git reaches it over.
+type repositoryForm int
+
+const (
+	// repositoryGitHub is a GitHub `owner/name`, cloned over https.
+	repositoryGitHub repositoryForm = iota
+	// repositoryURL is a URL with a scheme, cloned as written.
+	repositoryURL
+	// repositorySCP is the scp-like `[user@]host:path`, cloned over ssh.
+	repositorySCP
+	// repositoryPath is an absolute path.
+	repositoryPath
+)
+
+// repositoryFormOf tells how spec is written, trying the forms in the order
+// parseRepositoryURL lists them.
+func repositoryFormOf(spec string) repositoryForm {
+	switch {
+	case repositorySchemeRE.MatchString(spec):
+		return repositoryURL
+	case !strings.HasPrefix(spec, "/") && !strings.Contains(spec, "://") && !manifest.IsRelativeURL(spec):
+		return repositorySCP
+	case strings.HasPrefix(spec, "/"):
+		return repositoryPath
+	default:
+		return repositoryGitHub
+	}
+}
+
+// isGitHubRepository reports whether path is a GitHub `owner/name`, `.git`
+// suffix allowed: the shape parseRepositoryURL reads as a GitHub repository.
+func isGitHubRepository(path string) bool {
+	owner, name, ok := strings.Cut(path, "/")
+	return ok && gitHubOwnerRE.MatchString(owner) && gitHubRepoRE.MatchString(name) && name != "." && name != ".."
+}
+
+// repositoryKey is the repository a clone URL (parseRepositoryURL's Repo)
+// names, whatever its transport or spelling: its host, lowercased and
+// without a user or a port, and its path without surrounding slashes or
+// `.git`. So https://github.com/acme/shop.git, git@github.com:acme/shop.git
+// and ssh://git@github.com:22/acme/shop are one key. A local path is its own.
+func repositoryKey(repoURL string) string {
+	var host, repoPath string
+	switch repositoryFormOf(repoURL) {
+	case repositoryURL:
+		_, rest, _ := strings.Cut(repoURL, "://")
+		host, repoPath, _ = strings.Cut(rest, "/")
+	case repositorySCP:
+		host, repoPath, _ = strings.Cut(repoURL, ":")
+	default:
+		return filepath.Clean(repoURL)
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	if bare, _, err := net.SplitHostPort(host); err == nil {
+		host = bare
+	}
+	return strings.ToLower(host) + "/" + strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
+}
 
 // parseRepository reads one repository as `<repo>[@<ref>]`. <repo> is, in the
 // order tried:
@@ -117,8 +185,8 @@ func parseRepositoryURL(spec string) (entry repositoryEntry, repoPath, shown str
 		shown = shown[:cut] + "…"
 	}
 	var prefix string
-	switch {
-	case repositorySchemeRE.MatchString(spec):
+	switch repositoryFormOf(spec) {
+	case repositoryURL:
 		scheme, rest, _ := strings.Cut(spec, "://")
 		scheme = strings.ToLower(scheme)
 		authority, pathPart, _ := strings.Cut(rest, "/")
@@ -151,7 +219,7 @@ func parseRepositoryURL(spec string) (entry repositoryEntry, repoPath, shown str
 		}
 		prefix, repoPath = scheme+"://"+authority, "/"+pathPart
 		entry.SSH = manifest.IsSSHScheme(scheme)
-	case !strings.HasPrefix(spec, "/") && !strings.Contains(spec, "://") && !manifest.IsRelativeURL(spec):
+	case repositorySCP:
 		host, rest, _ := strings.Cut(spec, ":")
 		prefix, repoPath = host+":", rest
 		entry.SSH = true
@@ -178,11 +246,10 @@ func parseRepositoryURL(spec string) (entry repositoryEntry, repoPath, shown str
 		entry.Ref = ref
 	}
 	if prefix == "" && !strings.HasPrefix(repoPath, "/") {
-		owner, name, ok := strings.Cut(repoPath, "/")
-		if !ok || !gitHubOwnerRE.MatchString(owner) || !gitHubRepoRE.MatchString(name) || name == "." || name == ".." {
+		if !isGitHubRepository(repoPath) {
 			return entry, "", "", fmt.Errorf("%q is not a repository: give a URL (https://host/owner/name.git), an ssh remote (git@host:owner/name.git), an absolute path, or a GitHub owner/name, each optionally followed by @<ref>", shown)
 		}
-		prefix, repoPath = "https://github.com/", owner+"/"+strings.TrimSuffix(name, ".git")+".git"
+		prefix, repoPath = "https://github.com/", strings.TrimSuffix(repoPath, ".git")+".git"
 	}
 	entry.Repo = prefix + repoPath
 	return entry, repoPath, shown, nil

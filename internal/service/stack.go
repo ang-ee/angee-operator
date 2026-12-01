@@ -31,15 +31,12 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	if !filepath.IsAbs(targetPath) {
 		targetPath = filepath.Join(p.root, targetPath)
 	}
-	templatePath, activeRef, err := p.resolveTemplate(ctx, template, "stack")
+	source, err := p.resolveTemplateSource(ctx, template, "stack")
 	if err != nil {
 		return StackInitResult{}, err
 	}
+	templatePath := source.Path
 	if _, err := copierx.ValidateMetadata(templatePath, "stack"); err != nil {
-		return StackInitResult{}, err
-	}
-	identity, err := stackTemplateIdentity(stackTemplateRef(template, activeRef), templatePath)
-	if err != nil {
 		return StackInitResult{}, err
 	}
 	mergedInputs, err := copierx.TemplateInputs(templatePath, copierx.Inputs(inputs))
@@ -47,6 +44,9 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 		return StackInitResult{}, err
 	}
 	if err := canonicalizeRepositoryInputs(template, templatePath, mergedInputs, false); err != nil {
+		return StackInitResult{}, err
+	}
+	if err := refuseUndeclaredTemplateInputs(template, templatePath, inputs); err != nil {
 		return StackInitResult{}, err
 	}
 	preparedRoot := expectedStackRoot(targetPath, mergedInputs)
@@ -70,7 +70,7 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 		return StackInitResult{}, err
 	}
 	statePath := renderPlanStatePath(preparedRoot, "stack", "")
-	plan, documents, err := p.buildStackRenderPlan(ctx, templatePath, targetPath, mergedInputs, nil, statePath)
+	plan, documents, err := p.buildStackRenderPlan(ctx, source, targetPath, mergedInputs, nil, statePath)
 	if err != nil {
 		return StackInitResult{}, err
 	}
@@ -89,21 +89,20 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	}
 	renderedDocuments := make(map[string][]byte, len(documents))
 	var stack *manifest.Stack
+	stackDocument := ""
 	for _, document := range documents {
 		data, ok := prepared.RenderedDocument(document.Path)
 		if !ok {
 			return StackInitResult{}, fmt.Errorf("stack template did not render %s", document.Path)
 		}
+		renderedDocuments[document.Path] = data
 		if filepath.Clean(filepath.Join(targetPath, filepath.FromSlash(document.Path))) == filepath.Clean(manifest.Path(preparedRoot)) {
 			stack, err = decodeStackDocument(data)
 			if err != nil {
 				return StackInitResult{}, fmt.Errorf("load rendered stack %s: %w", document.Path, err)
 			}
-			if data, err = recordStackTemplate(stack, data, identity); err != nil {
-				return StackInitResult{}, fmt.Errorf("record the stack's template in %s: %w", document.Path, err)
-			}
+			stackDocument = document.Path
 		}
-		renderedDocuments[document.Path] = data
 	}
 	if stack == nil {
 		return StackInitResult{}, fmt.Errorf("stack template rendered no manifest for %s", preparedRoot)
@@ -127,6 +126,15 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	rollbackFiles, err := prepared.ApplyFiles(ctx)
 	if err != nil {
 		return StackInitResult{}, joinRollbackErrors(err, rollbackResources)
+	}
+	// The stack's files, its `templates` link among them, are in place, so
+	// the template is recorded by a ref that resolves to it from the stack.
+	identity, err := stackTemplateIdentity(recordedStackTemplateRef(source, template, preparedRoot), templatePath)
+	if err == nil {
+		renderedDocuments[stackDocument], err = recordStackTemplate(stack, renderedDocuments[stackDocument], identity)
+	}
+	if err != nil {
+		return StackInitResult{}, joinRollbackErrors(fmt.Errorf("record the stack's template in %s: %w", stackDocument, err), rollbackFiles, rollbackResources)
 	}
 	rollbackDocuments, closeDocuments, verifyDocuments, err := applyRenderedDocuments(ctx, prepared.OpenTargetPath, targetPath, renderedDocuments, nil, nil, documentExpectations, false)
 	if err != nil {
@@ -160,19 +168,36 @@ func pathExistsNonEmpty(path string) (bool, error) {
 	return false, err
 }
 
-// stackTemplateRef is the template ref a stack records for the ref its init
-// was given, once resolveTemplate resolved it to activeRef: activeRef, which
-// names a registry template by its kind-qualified name, with the `@<ref>` the
-// given ref was pinned to, which activeRef leaves off a name. So a stack made
-// from `dev@v1` records `stacks/dev@v1`, and its updates re-render v1, not the
-// registry's current template.
-func stackTemplateRef(given, activeRef string) string {
-	if _, pin := splitTemplateRefPin(given); pin != "" {
-		if base, recorded := splitTemplateRefPin(activeRef); recorded == "" {
-			return base + "@" + pin
+// recordedStackTemplateRef is the ref a stack records for source, the
+// template its init resolved given: a ref that resolves to the same template
+// again from the stack's root, as `stack update --template` resolves it.
+//
+//   - A repository or GitHub URL ref names its checkout: recorded as given.
+//   - A registry name: recorded with its kind and the pin it was given
+//     (`dev@v1` is `stacks/dev@v1`). An unpinned one resolves locally first,
+//     so when a local template answers it from the stack's root and is not
+//     this one, the registry template is recorded by its repository ref.
+//   - A local template: its name when the name resolves from the stack's
+//     root to this directory (through the stack's `templates` link, say),
+//     else its absolute path.
+func recordedStackTemplateRef(source templateSource, given, stackRoot string) string {
+	switch {
+	case source.Registry:
+		base, pin := splitTemplateRefPin(given)
+		if pin == "" {
+			if local := localTemplate(stackRoot, "", base, source.Ref); local != "" && resolvedPath(local) != resolvedPath(source.Path) {
+				return source.repositoryRef()
+			}
+			return source.Ref
 		}
+		return source.Ref + "@" + pin
+	case source.Checkout != "", filepath.IsAbs(given):
+		return source.Ref
 	}
-	return activeRef
+	if local := localTemplate(stackRoot, "", given, source.Ref); local != "" && resolvedPath(local) == resolvedPath(source.Path) {
+		return source.Ref
+	}
+	return source.Path
 }
 
 // stackTemplateIdentity is the template block the operator records in a
@@ -200,21 +225,48 @@ func recordStackTemplate(stack *manifest.Stack, rendered []byte, identity manife
 	return manifest.Marshal(stack)
 }
 
-// resolveChainTemplate resolves a stack template's chain entry: a path relative
-// to the chaining stack template's own directory when a `copier.yml` lives there (e.g.
-// `../../projects/web`), otherwise through the shared resolver, which handles a
-// remote ref, an absolute path, or a `stacks/<name>` template in the configured
-// template roots. Refs come from the (semi-trusted) template author, so a relative
-// `..` escape is deliberate and permitted.
-func (p *Platform) resolveChainTemplate(ctx context.Context, stackTemplatePath, ref string) (string, error) {
+// resolveChainTemplate resolves a chain entry's ref for parent, the template
+// that chains it: a path relative to parent's directory when a `copier.yml`
+// lives there (`../../projects/web`), otherwise through the shared resolver,
+// which takes a name, a repository or GitHub URL, or an absolute path.
+//
+// A template fetched from a repository is confined to it. Its relative refs
+// must stay inside its checkout, symlinks resolved, and it chains no local
+// template by absolute path or local repository (file://): what it reaches
+// on the machine is what a name resolves to, as for the stack's own refs. A
+// local template's relative refs may leave its directory, as `..` does in
+// the templates the user keeps.
+func (p *Platform) resolveChainTemplate(ctx context.Context, parent templateSource, ref string) (templateSource, error) {
+	fromRepository := parent.Checkout != ""
 	if ref != "" && !filepath.IsAbs(ref) && !isRemoteTemplateRef(ref) {
-		candidate := filepath.Clean(filepath.Join(stackTemplatePath, filepath.FromSlash(ref)))
+		candidate := filepath.Clean(filepath.Join(parent.Path, filepath.FromSlash(ref)))
 		if _, err := os.Stat(filepath.Join(candidate, "copier.yml")); err == nil {
-			return candidate, nil
+			if fromRepository && !pathInside(resolvedPath(parent.Checkout), resolvedPath(candidate)) {
+				return templateSource{}, fmt.Errorf("%q leaves the repository the template chaining it was fetched from", ref)
+			}
+			child := parent
+			child.Path, child.Ref = candidate, ref
+			return child, nil
 		}
 	}
-	path, _, err := p.resolveTemplate(ctx, ref, "stack")
-	return path, err
+	if fromRepository {
+		if filepath.IsAbs(ref) {
+			return templateSource{}, fmt.Errorf("%q is a local path, which a template fetched from a repository cannot chain", ref)
+		}
+		base, _ := splitTemplateRefPin(ref)
+		if repoURL, _, ok, err := splitRepositoryTemplateRef(base); err == nil && ok {
+			if transport, _ := templateTransport(repoURL, ""); transport == templateLocal {
+				return templateSource{}, fmt.Errorf("%q is a local repository, which a template fetched from a repository cannot chain: give it over https or ssh", ref)
+			}
+		}
+	}
+	return p.resolveTemplateSource(ctx, ref, "stack")
+}
+
+// pathInside reports whether path is root or below it, compared as written.
+func pathInside(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func (p *Platform) StackUpdate(ctx context.Context) (err error) {

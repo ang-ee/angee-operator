@@ -51,7 +51,7 @@ func readChainFile(t *testing.T, path string) string {
 }
 
 func applyStackRenderPlan(ctx context.Context, p *Platform, stackTemplatePath, targetPath string, inputs copierx.Inputs) error {
-	plan, _, err := p.buildStackRenderPlan(ctx, stackTemplatePath, targetPath, inputs, nil, "")
+	plan, _, err := p.buildStackRenderPlan(ctx, templateSource{Path: stackTemplatePath, Ref: stackTemplatePath}, targetPath, inputs, nil, "")
 	if err != nil {
 		return err
 	}
