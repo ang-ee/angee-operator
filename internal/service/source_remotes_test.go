@@ -157,6 +157,20 @@ func TestMaterializeSourceRepoFormClonesOrigin(t *testing.T) {
 	}
 }
 
+func TestMaterializeSourceColdClonesAtAFullCommitPin(t *testing.T) {
+	f := newRemotesFixture(t)
+	p := f.writeStack(t, "    repo: "+f.upstream+"\n")
+	source := loadSource(t, p, "app")
+	source.DefaultRef = f.upstreamHead
+	if err := p.materializeSource(t.Context(), "app", source, true); err != nil {
+		t.Fatalf("materializeSource at full commit pin: %v", err)
+	}
+	if head := strings.TrimSpace(runGitOutput(t, f.cache, "rev-parse", "HEAD")); head != f.upstreamHead {
+		t.Fatalf("cache HEAD = %s, want %s", head, f.upstreamHead)
+	}
+	assertDetached(t, f.cache)
+}
+
 // startFromOldStyleCache clones the cache the way a repo:-only manifest did
 // (origin pointing at the upstream) and adds a remote of the user's own.
 func startFromOldStyleCache(t *testing.T, f remotesFixture) {

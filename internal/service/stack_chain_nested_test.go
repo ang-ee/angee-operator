@@ -630,6 +630,26 @@ func TestStackInitRecordsTheRepositoryTemplateRefAsGiven(t *testing.T) {
 	}
 }
 
+func TestStackInitColdClonesATemplateAtAFullCommitPin(t *testing.T) {
+	isolateTemplateCache(t)
+	dir, _ := githubRemotes(t)
+	repo := filepath.Join(dir, "framework.git")
+	pin := strings.TrimSpace(runGitOutput(t, repo, "rev-parse", "HEAD"))
+	commitFile(t, repo, "later.txt")
+	ref := "https://github.com/acme/framework.git//templates/stacks/dev@" + pin
+	target := filepath.Join(t.TempDir(), "stack")
+	p, _ := New(t.TempDir())
+	if _, err := p.StackInit(t.Context(), ref, target, map[string]string{"project_name": "shop"}, false); err != nil {
+		t.Fatalf("StackInit at full commit pin: %v", err)
+	}
+	if stack := loadStackAt(t, target); stack.Template == nil || stack.Template.Active != ref {
+		t.Fatalf("template = %+v, want %s", stack.Template, ref)
+	}
+	if got := readChainFile(t, filepath.Join(target, "transport.txt")); got != "https\n" {
+		t.Fatalf("transport.txt = %q, want https", got)
+	}
+}
+
 // The acceptance case of a product stack template (it was the framework's
 // test_native_product_template_chains_the_dev_stack_with_every_input_preset):
 // a product's thin template chains a stacks/dev, which chains its

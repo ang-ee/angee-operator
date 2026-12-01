@@ -10,6 +10,9 @@ latest tag.
 
 ### Fixed
 
+- Repository templates and sources pinned to full commit IDs can now be
+  cloned into an empty cache. The new checkout is detached at the pin.
+
 - Workspace create and repair return warnings when a new slot starts from
   its fetched base and the source cache holds local commits the remote base
   lacks. The CLI prints the warnings in text mode. JSON, REST and GraphQL
