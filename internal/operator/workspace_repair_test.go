@@ -18,7 +18,8 @@ import (
 // outcome, and a repair with a failed slot still returns its result (REST 200
 // with ok=false; GraphQL data plus an error).
 func TestOperatorWorkspaceRepair(t *testing.T) {
-	root, workspaceName, _, _ := setupOperatorGitWorkspace(t)
+	root, workspaceName, _, cache := setupOperatorGitWorkspace(t)
+	runTestGit(t, cache, "commit", "--allow-empty", "-m", "local base commit")
 	declareOperatorSlot(t, root, workspaceName, "lib", manifest.WorkspaceSource{Source: "app", Mode: manifest.WorkspaceSourceModeWorktree, Branch: "feature-a-lib", Ref: "main", Subpath: "lib"})
 	server, err := NewServer(Config{Root: root, Bind: "127.0.0.1", Port: 28090})
 	if err != nil {
@@ -46,6 +47,9 @@ func TestOperatorWorkspaceRepair(t *testing.T) {
 	if !result.OK || len(result.Slots) != 2 || result.Slots[0].Action != api.WorkspaceRepairOK || result.Slots[1].Action != api.WorkspaceRepairCreated || result.Slots[1].Status == nil {
 		t.Fatalf("REST repair result = %+v, want app ok and lib created with its status", result)
 	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "main holds 1 commit(s)") {
+		t.Fatalf("REST repair warnings = %q, want the local base warning", result.Warnings)
+	}
 	if _, err := os.Stat(filepath.Join(root, "workspaces", workspaceName, "lib", ".git")); err != nil {
 		t.Fatalf("lib slot after REST repair: %v", err)
 	}
@@ -60,12 +64,17 @@ func TestOperatorWorkspaceRepair(t *testing.T) {
 		t.Fatalf("REST repair with a failed slot = %d %+v, want 200 with ok=false and ghost failed", rr.Code, result)
 	}
 
+	declareOperatorSlot(t, root, workspaceName, "tools", manifest.WorkspaceSource{Source: "app", Mode: manifest.WorkspaceSourceModeWorktree, Branch: "feature-a-tools", Ref: "main", Subpath: "tools"})
 	resp := doGraphQL(t, server, map[string]any{
-		"query": `mutation { workspaceRepair(name: "feature-a") { workspace ok slots { slot action reason status { state } } } }`,
+		"query": `mutation { workspaceRepair(name: "feature-a") { workspace ok warnings slots { slot action reason status { state } } } }`,
 	})
 	repaired, _ := resp.Data["workspaceRepair"].(map[string]any)
 	if repaired == nil || repaired["ok"] != false || repaired["workspace"] != workspaceName {
 		t.Fatalf("GraphQL workspaceRepair data = %#v, want the result with ok=false", resp.Data)
+	}
+	warnings, _ := repaired["warnings"].([]any)
+	if len(warnings) != 1 || !strings.Contains(warnings[0].(string), "main holds 1 commit(s)") {
+		t.Fatalf("GraphQL repair warnings = %q, want the local base warning with partial failure", warnings)
 	}
 	slots := repaired["slots"].([]any)
 	ghost := slots[1].(map[string]any)

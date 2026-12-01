@@ -416,10 +416,10 @@ func TestASlotIsCutFromTheFetchedBaseNotACacheMainTheRemoteRewrote(t *testing.T)
 			runGit(t, f.seed, "push", "-q", "--force", "origin", "rewritten:main")
 			rewritten := strings.TrimSpace(runGitOutput(t, f.seed, "rev-parse", "HEAD"))
 
-			var log bytes.Buffer
-			ctx := logctx.With(context.Background(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			ctx := t.Context()
 			template := f.template("rewritten", map[string]string{"app": f.app(tc.fields)})
-			if _, err := f.platform.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{Template: template, Name: "feature-a", Inputs: map[string]string{"branch": "feature-a"}}); err != nil {
+			ref, err := f.platform.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{Template: template, Name: "feature-a", Inputs: map[string]string{"branch": "feature-a"}})
+			if err != nil {
 				t.Fatalf("WorkspaceCreate() error = %v", err)
 			}
 			slot := filepath.Join(f.workspace("feature-a"), "app")
@@ -429,10 +429,17 @@ func TestASlotIsCutFromTheFetchedBaseNotACacheMainTheRemoteRewrote(t *testing.T)
 			if got := strings.TrimSpace(runGitOutput(t, f.cache(), "rev-parse", "main")); got != stale {
 				t.Errorf("the cache's main moved to %s; a create must leave it at %s", got, stale)
 			}
+			if len(ref.Warnings) != 1 {
+				t.Fatalf("create warnings = %q, want one warning", ref.Warnings)
+			}
 			for _, part := range []string{"starts at " + tc.start + " (" + vcs.ShortID(rewritten) + ")", "not at main (" + vcs.ShortID(stale) + ")", "main holds 1 commit(s) " + tc.start + " does not"} {
-				if !strings.Contains(log.String(), part) {
-					t.Errorf("warnings = %q, want %q in them", log.String(), part)
+				if !strings.Contains(ref.Warnings[0], part) {
+					t.Errorf("warnings = %q, want %q in them", ref.Warnings, part)
 				}
+			}
+			loaded, err := f.platform.WorkspaceGet(ctx, "feature-a")
+			if err != nil || len(loaded.Warnings) != 0 {
+				t.Fatalf("WorkspaceGet() warnings = %q, %v, want none after creation", loaded.Warnings, err)
 			}
 			if got := f.slotStatus("feature-a", "app"); got.State != "clean" || !got.Pushed || got.Ahead != 0 || got.Behind != 0 {
 				t.Errorf("slot status = %+v, want clean and pushed at its base", got)

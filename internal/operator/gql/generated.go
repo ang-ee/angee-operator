@@ -553,12 +553,14 @@ type ComplexityRoot struct {
 		TTL                func(childComplexity int) int
 		TTLExpiresAt       func(childComplexity int) int
 		Template           func(childComplexity int) int
+		Warnings           func(childComplexity int) int
 	}
 
 	WorkspaceRepairResult struct {
 		OK        func(childComplexity int) int
 		Path      func(childComplexity int) int
 		Slots     func(childComplexity int) int
+		Warnings  func(childComplexity int) int
 		Workspace func(childComplexity int) int
 	}
 
@@ -3533,6 +3535,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.WorkspaceRef.Template(childComplexity), true
+	case "WorkspaceRef.warnings":
+		if e.ComplexityRoot.WorkspaceRef.Warnings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.WorkspaceRef.Warnings(childComplexity), true
 
 	case "WorkspaceRepairResult.ok":
 		if e.ComplexityRoot.WorkspaceRepairResult.OK == nil {
@@ -3552,6 +3560,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.WorkspaceRepairResult.Slots(childComplexity), true
+	case "WorkspaceRepairResult.warnings":
+		if e.ComplexityRoot.WorkspaceRepairResult.Warnings == nil {
+			break
+		}
+
+		return e.ComplexityRoot.WorkspaceRepairResult.Warnings(childComplexity), true
 	case "WorkspaceRepairResult.workspace":
 		if e.ComplexityRoot.WorkspaceRepairResult.Workspace == nil {
 			break
@@ -4383,6 +4397,8 @@ type WorkspaceRef {
   playwrightMcpUrl: String
   ttl: String
   ttlExpiresAt: String
+  """Slot base warnings returned by workspace creation."""
+  warnings: [String!]!
 }
 
 """
@@ -4556,6 +4572,8 @@ type WorkspaceRepairResult {
   path: String!
   ok: Boolean!
   slots: [WorkspaceRepairSlot!]!
+  """Slot base warnings returned by repair."""
+  warnings: [String!]!
 }
 
 type WorkspaceMountRef {
@@ -6282,6 +6300,8 @@ func (ec *executionContext) childFields_WorkspaceRef(ctx context.Context, field 
 		return ec.fieldContext_WorkspaceRef_ttl(ctx, field)
 	case "ttlExpiresAt":
 		return ec.fieldContext_WorkspaceRef_ttlExpiresAt(ctx, field)
+	case "warnings":
+		return ec.fieldContext_WorkspaceRef_warnings(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type WorkspaceRef", field.Name)
 }
@@ -6296,6 +6316,8 @@ func (ec *executionContext) childFields_WorkspaceRepairResult(ctx context.Contex
 		return ec.fieldContext_WorkspaceRepairResult_ok(ctx, field)
 	case "slots":
 		return ec.fieldContext_WorkspaceRepairResult_slots(ctx, field)
+	case "warnings":
+		return ec.fieldContext_WorkspaceRepairResult_warnings(ctx, field)
 	}
 	return nil, fmt.Errorf("no field named %q was found under type WorkspaceRepairResult", field.Name)
 }
@@ -19456,6 +19478,29 @@ func (ec *executionContext) fieldContext_WorkspaceRef_ttlExpiresAt(_ context.Con
 	return graphql.NewScalarFieldContext("WorkspaceRef", field, true, true, errors.New("field of type String does not have child fields"))
 }
 
+func (ec *executionContext) _WorkspaceRef_warnings(ctx context.Context, field graphql.CollectedField, obj *api.WorkspaceRef) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_WorkspaceRef_warnings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Warnings, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_WorkspaceRef_warnings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("WorkspaceRef", field, false, false, errors.New("field of type String does not have child fields"))
+}
+
 func (ec *executionContext) _WorkspaceRepairResult_workspace(ctx context.Context, field graphql.CollectedField, obj *api.WorkspaceRepairResult) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -19555,6 +19600,29 @@ func (ec *executionContext) fieldContext_WorkspaceRepairResult_slots(_ context.C
 		},
 	}
 	return fc, nil
+}
+
+func (ec *executionContext) _WorkspaceRepairResult_warnings(ctx context.Context, field graphql.CollectedField, obj *api.WorkspaceRepairResult) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_WorkspaceRepairResult_warnings(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Warnings, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_WorkspaceRepairResult_warnings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("WorkspaceRepairResult", field, false, false, errors.New("field of type String does not have child fields"))
 }
 
 func (ec *executionContext) _WorkspaceRepairSlot_slot(ctx context.Context, field graphql.CollectedField, obj *api.WorkspaceRepairSlot) (ret graphql.Marshaler) {
@@ -29973,6 +30041,11 @@ func (ec *executionContext) _WorkspaceRef(ctx context.Context, sel ast.Selection
 			}
 
 			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+		case "warnings":
+			out.Values[i] = ec._WorkspaceRef_warnings(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				atomic.AddUint32(&out.Invalids, 1)
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -30023,6 +30096,11 @@ func (ec *executionContext) _WorkspaceRepairResult(ctx context.Context, sel ast.
 			}
 		case "slots":
 			out.Values[i] = ec._WorkspaceRepairResult_slots(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "warnings":
+			out.Values[i] = ec._WorkspaceRepairResult_warnings(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

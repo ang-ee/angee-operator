@@ -136,7 +136,8 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	}
 	identity, err := stackTemplateIdentity(recordedRef, templatePath)
 	if err == nil {
-		renderedDocuments[stackDocument], err = recordStackTemplate(stack, renderedDocuments[stackDocument], identity)
+		stack.Template = &identity
+		renderedDocuments[stackDocument], err = manifest.Marshal(stack)
 	}
 	if err != nil {
 		return StackInitResult{}, joinRollbackErrors(fmt.Errorf("record the stack's template in %s: %w", stackDocument, err), rollbackFiles, rollbackResources)
@@ -273,25 +274,6 @@ func stackTemplateIdentity(ref, templatePath string) (manifest.Template, error) 
 		return manifest.Template{}, err
 	}
 	return manifest.Template{Active: ref, AnswersFile: answersFile}, nil
-}
-
-// recordStackTemplate sets the rendered stack's template block to identity
-// and returns the manifest to write: rendered as it is when the template
-// rendered that block, else the stack marshalled with it.
-func recordStackTemplate(stack *manifest.Stack, rendered []byte, identity manifest.Template) ([]byte, error) {
-	// Kept for compatibility, and dead once the framework no longer renders
-	// the block: its stack templates still write `template:` themselves
-	// (angee-django templates/stacks/_shared/stack-body.yaml.jinja, from the
-	// `stack_template` its dev and staging templates set), which stacks made
-	// by angee 0.28 and earlier rely on. A render that records the identity
-	// this one would keeps its bytes, comments included. When that block and
-	// `stack_template` are gone from the framework, which they can be once
-	// the CLI it pins is 0.29 or later, delete this branch and always marshal.
-	if stack.Template != nil && *stack.Template == identity {
-		return rendered, nil
-	}
-	stack.Template = &identity
-	return manifest.Marshal(stack)
 }
 
 // resolveChainTemplate resolves a chain entry's ref for parent, the template

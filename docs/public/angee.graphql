@@ -822,6 +822,10 @@ type WorkspaceRef {
 	playwrightMcpUrl: String
 	ttl: String
 	ttlExpiresAt: String
+	"""
+	Slot base warnings returned by workspace creation.
+	"""
+	warnings: [String!]!
 }
 """
 The outcome of workspaceRepair, one entry per declared slot. ok is false when
@@ -832,6 +836,10 @@ type WorkspaceRepairResult {
 	path: String!
 	ok: Boolean!
 	slots: [WorkspaceRepairSlot!]!
+	"""
+	Slot base warnings returned by repair.
+	"""
+	warnings: [String!]!
 }
 """
 What workspaceRepair did with one source slot. action is created, ok,

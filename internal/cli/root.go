@@ -1426,6 +1426,9 @@ func workspaceRepairCommand(stdout io.Writer, root, operatorURL *string, jsonOut
 				}
 				return err
 			}
+			for _, warning := range result.Warnings {
+				logctx.From(cmd.Context()).Warn(warning)
+			}
 			if len(result.Slots) == 0 {
 				_, writeErr := fmt.Fprintf(stdout, "workspace %s declares no source slots\n", result.Workspace)
 				return writeErr
@@ -1480,6 +1483,9 @@ func workspaceCreateCommand(stdout io.Writer, root, operatorURL *string, jsonOut
 			}
 			if *jsonOutput {
 				return writeJSON(stdout, ref)
+			}
+			for _, warning := range ref.Warnings {
+				logctx.From(cmd.Context()).Warn(warning)
 			}
 			_, err = fmt.Fprintf(stdout, "workspace %s created at %s\n", ref.Name, ref.Path)
 			return err

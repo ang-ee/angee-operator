@@ -445,7 +445,7 @@ _answers_file: .copier-answers.stack.yml
 _angee:
   kind: stack
   name: local
-`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: inst\ntemplate:\n  active: {{ _src_path }}\n  answers_file: .copier-answers.stack.yml\n"})
+`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: inst\n"})
 		target := filepath.Join(t.TempDir(), "stack")
 		p, _ := New(base)
 		if _, err := p.StackInit(ctx, "local", target, nil, false); err != nil {
