@@ -469,6 +469,17 @@ func TemplateInputs(templatePath string, inputs Inputs) (Inputs, error) {
 	return mergeInputs(cfg, inputs), nil
 }
 
+// AnswersFile returns the answers file a render of the template writes,
+// relative to the directory it renders into: its `_answers_file`, or Copier's
+// `.copier-answers.yml`.
+func AnswersFile(templatePath string) (string, error) {
+	cfg, err := readConfig(templatePath)
+	if err != nil {
+		return "", err
+	}
+	return cfg.AnswersFile, nil
+}
+
 func TemplateQuestions(templatePath string) (map[string]Input, Inputs, error) {
 	cfg, err := readConfig(templatePath)
 	if err != nil {

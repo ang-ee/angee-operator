@@ -62,6 +62,11 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 		return StackUpdateTemplateResult{}, err
 	}
 	templatePath, renderTarget := origin.Path, origin.RenderTarget
+	// The stack keeps naming the template it is re-rendered from, as recorded.
+	identity, err := stackTemplateIdentity(origin.Ref, templatePath)
+	if err != nil {
+		return StackUpdateTemplateResult{}, err
+	}
 	// A repository list given now, and the recorded ones, are compared and
 	// rendered in their canonical form.
 	given := maps.Clone(opts.Inputs)
@@ -174,6 +179,7 @@ func (p *Platform) StackUpdateFromTemplate(ctx context.Context, opts StackUpdate
 				return StackUpdateTemplateResult{}, fmt.Errorf("current stack manifest %s disappeared during template update", document.Path)
 			}
 			foundCurrentStack = true
+			theirs.Template = &identity
 		}
 		merged := theirs
 		if current != nil {
@@ -326,8 +332,9 @@ func (p *Platform) resolveStackTemplateOrigin(ctx context.Context) (stackTemplat
 		return stackTemplateOrigin{}, fmt.Errorf("stack manifest %q does not exist", manifest.Path(p.root))
 	}
 
-	// Resolve the template: prefer the recorded template.active, fall back to
-	// the answers file's _src_path.
+	// Resolve the template: prefer the recorded template.active, the template
+	// init rendered (stackTemplateIdentity), and fall back to the answers
+	// file's _src_path for a stack whose manifest records none.
 	answersFile := ".copier-answers.yml"
 	ref := ""
 	if ours.Template != nil {

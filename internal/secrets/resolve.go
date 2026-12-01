@@ -90,6 +90,9 @@ func Generate(length int) (string, error) {
 	return encoded[:length], nil
 }
 
+// importSecret reads the value an `import` names. The value is persisted and
+// reused from then on, so an empty one, as pressing Enter at a `read -rs`
+// prompt leaves, is refused like an unset one rather than stored for good.
 func importSecret(ref string, lookup EnvLookup) (string, error) {
 	prefix, key, ok := strings.Cut(ref, ":")
 	if !ok || prefix != "env" || key == "" {
@@ -98,6 +101,9 @@ func importSecret(ref string, lookup EnvLookup) (string, error) {
 	value, ok := lookup(key)
 	if !ok {
 		return "", fmt.Errorf("environment variable %q is not set", key)
+	}
+	if value == "" {
+		return "", fmt.Errorf("environment variable %q is empty; set it to the secret's value", key)
 	}
 	return value, nil
 }

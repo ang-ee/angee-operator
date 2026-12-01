@@ -16,6 +16,7 @@ import (
 
 	gitx "github.com/ang-ee/angee-operator/internal/git"
 	"github.com/ang-ee/angee-operator/internal/logctx"
+	"github.com/ang-ee/angee-operator/internal/manifest"
 )
 
 // The default template registry: the repository that bare and kind-qualified
@@ -101,36 +102,27 @@ func (p *Platform) refreshTemplateRepo(ctx context.Context, repoURL, repoDir, re
 //
 //	dev                     bare name → <kind>s/dev in the registry
 //	stacks/dev              kind-qualified name in the registry
-//	owner/repo//sub/path    an explicit template subpath in another GitHub repo
 //	<any of the above>@ref  pinned to a branch, tag, or SHA
 //
 // The returned active ref is the kind-qualified NAME (never the repo URL), so
 // a stack keeps resolving it locally first — its `templates` symlink into the
 // materialized registry source — and re-reaches the registry only on a miss.
+// A template in another repository (`<repo>//<path>`) is resolveRepositoryTemplate's.
 func (p *Platform) resolveRegistryTemplate(ctx context.Context, ref, kind string) (string, string, error) {
 	base, pin := splitTemplateRefPin(ref)
 	repoURL := templateRegistryRepo()
 	family := kind + "s"
-	activeRef := ref
-	var candidates []string
-	if owner, repo, sub, ok := splitOwnerRepoTemplateRef(base); ok {
-		// Explicit cross-repository subpath: taken verbatim, no kind naming.
-		repoURL = "https://github.com/" + owner + "/" + repo + ".git"
-		candidates = []string{filepath.FromSlash(sub)}
-	} else {
-		kindRef := base
-		if !strings.Contains(base, "/") {
-			kindRef = family + "/" + base
-		}
-		if !strings.HasPrefix(kindRef, family+"/") {
-			return "", "", templateKindError(ref, kind)
-		}
-		activeRef = kindRef
-		candidates = []string{
-			filepath.Join("templates", filepath.FromSlash(kindRef)),
-			filepath.Join(".templates", filepath.FromSlash(kindRef)),
-			filepath.FromSlash(kindRef),
-		}
+	kindRef := base
+	if !strings.Contains(base, "/") {
+		kindRef = family + "/" + base
+	}
+	if !strings.HasPrefix(kindRef, family+"/") {
+		return "", "", templateKindError(ref, kind)
+	}
+	candidates := []string{
+		filepath.Join("templates", filepath.FromSlash(kindRef)),
+		filepath.Join(".templates", filepath.FromSlash(kindRef)),
+		filepath.FromSlash(kindRef),
 	}
 	cacheRoot, err := templateCacheRoot(repoURL + "#" + pin)
 	if err != nil {
@@ -143,10 +135,34 @@ func (p *Platform) resolveRegistryTemplate(ctx context.Context, ref, kind string
 	for _, candidate := range candidates {
 		templatePath := filepath.Join(repoDir, candidate)
 		if _, err := os.Stat(filepath.Join(templatePath, "copier.yml")); err == nil {
-			return templatePath, activeRef, nil
+			return templatePath, kindRef, nil
 		}
 	}
 	return "", "", &registryTemplateMissingError{ref: ref, repoURL: repoURL}
+}
+
+// resolveRepositoryTemplate resolves a `<repo>//<path>[@<ref>]` template ref
+// (splitRepositoryTemplateRef): it clones or refreshes repoURL into the user
+// cache, at pin or its default branch, and returns the template at subpath.
+// The active ref is ref as given, so a stack re-renders that repository at
+// that pin.
+func (p *Platform) resolveRepositoryTemplate(ctx context.Context, ref, repoURL, subpath, pin string) (string, string, error) {
+	if !filepath.IsLocal(filepath.FromSlash(subpath)) {
+		return "", "", fmt.Errorf("template %q: its path %q must stay inside the repository", ref, subpath)
+	}
+	cacheRoot, err := templateCacheRoot(repoURL + "#" + pin)
+	if err != nil {
+		return "", "", err
+	}
+	repoDir := filepath.Join(cacheRoot, "repo")
+	if err := p.refreshTemplateRepo(ctx, repoURL, repoDir, pin); err != nil {
+		return "", "", err
+	}
+	templatePath := filepath.Join(repoDir, filepath.FromSlash(subpath))
+	if _, err := os.Stat(filepath.Join(templatePath, "copier.yml")); err != nil {
+		return "", "", fmt.Errorf("template %q was not found in %s", ref, logctx.RedactURL(repoURL))
+	}
+	return templatePath, ref, nil
 }
 
 // registryTemplateMissingError reports a template registry that was fetched
@@ -199,20 +215,54 @@ var (
 	gitHubRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
-// splitOwnerRepoTemplateRef recognizes the explicit `owner/repo//subpath`
-// cross-repository form. The double slash is required — a plain two-segment
-// ref is always a kind-qualified name, never a repository.
-func splitOwnerRepoTemplateRef(ref string) (owner, repo, subpath string, ok bool) {
-	head, tail, found := strings.Cut(ref, "//")
-	if !found || tail == "" {
-		return "", "", "", false
+// splitRepositoryTemplateRef reads the `<repo>//<path>` form of a template
+// ref, its `@<ref>` pin split off: the template at <path> in the repository
+// <repo>. <repo> is read as --repository reads one (parseRepositoryURL), which
+// owns the URL a repository is cloned from and so its transport: a GitHub
+// `owner/name` over https, `git@host:owner/name.git` over ssh, a URL with a
+// scheme as written. It returns that URL and <path>.
+//
+// ok is false for a ref of another form: one without a `//` after its
+// repository, or whose repository is none of a URL with a scheme, an
+// scp-like remote that names its user, or a GitHub `owner/name`. An scp-like
+// remote without a user is left out, since Copier's `gh:owner/name` shorthand
+// reads as one. err refuses a ref of this form whose repository
+// parseRepositoryURL refuses (a URL that carries a password, say), or which
+// pins the repository rather than the template.
+func splitRepositoryTemplateRef(ref string) (repoURL, subpath string, ok bool, err error) {
+	start := 0
+	if loc := repositorySchemeRE.FindStringIndex(ref); loc != nil {
+		start = loc[1]
 	}
-	parts := strings.Split(strings.Trim(head, "/"), "/")
-	if len(parts) != 2 || !gitHubOwnerRE.MatchString(parts[0]) ||
-		!gitHubRepoRE.MatchString(parts[1]) || parts[1] == "." || parts[1] == ".." {
-		return "", "", "", false
+	cut := strings.Index(ref[start:], "//")
+	if cut < 0 {
+		return "", "", false, nil
 	}
-	return parts[0], strings.TrimSuffix(parts[1], ".git"), strings.Trim(tail, "/"), true
+	head, tail := ref[:start+cut], strings.Trim(ref[start+cut+2:], "/")
+	if head == "" || tail == "" {
+		return "", "", false, nil
+	}
+	colon := strings.Index(head, ":")
+	switch {
+	case start > 0:
+	case colon > 0 && !manifest.IsRelativeURL(head) && strings.Contains(head[:colon], "@"):
+	default:
+		parts := strings.Split(head, "/")
+		if len(parts) != 2 || !gitHubOwnerRE.MatchString(parts[0]) ||
+			!gitHubRepoRE.MatchString(parts[1]) || parts[1] == "." || parts[1] == ".." {
+			return "", "", false, nil
+		}
+	}
+	// Neither refusal quotes ref: its repository may carry a credential,
+	// which parseRepositoryURL masks in what it quotes.
+	entry, _, shown, err := parseRepositoryURL(head)
+	if err != nil {
+		return "", "", true, fmt.Errorf("template %w", err)
+	}
+	if entry.Ref != "" {
+		return "", "", true, fmt.Errorf("template repository %q is pinned: pin the template after its path, as <repo>//<path>@<ref>", shown)
+	}
+	return entry.Repo, tail, true, nil
 }
 
 // templateKindError reports a ref that does not name a template of kind, and
@@ -220,7 +270,7 @@ func splitOwnerRepoTemplateRef(ref string) (owner, repo, subpath string, ok bool
 // a ref without a kind prefix and rejects absolute paths before resolving, so
 // that message names the kind prefixes and leaves out paths.
 func templateKindError(ref, kind string) error {
-	const ownerRepo = "<owner>/<repo>//<path> (a template in a GitHub repository), each optionally pinned with @<ref>"
+	const ownerRepo = "<owner>/<repo>//<path> (a template in a GitHub repository, over https) or <git-url>//<path> (in the repository at that URL, such as git@github.com:<owner>/<repo>.git over ssh), each optionally pinned with @<ref>"
 	const gitHubURL = "a GitHub URL such as https://github.com/<owner>/<repo>/tree/<ref>/<path>"
 	if kind == "" {
 		return fmt.Errorf("template %q is not a template ref: expected stacks/<name>, workspaces/<name> or services/<name>, or %s; or %s", ref, ownerRepo, gitHubURL)

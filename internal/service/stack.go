@@ -31,11 +31,15 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	if !filepath.IsAbs(targetPath) {
 		targetPath = filepath.Join(p.root, targetPath)
 	}
-	templatePath, _, err := p.resolveTemplate(ctx, template, "stack")
+	templatePath, activeRef, err := p.resolveTemplate(ctx, template, "stack")
 	if err != nil {
 		return StackInitResult{}, err
 	}
 	if _, err := copierx.ValidateMetadata(templatePath, "stack"); err != nil {
+		return StackInitResult{}, err
+	}
+	identity, err := stackTemplateIdentity(stackTemplateRef(template, activeRef), templatePath)
+	if err != nil {
 		return StackInitResult{}, err
 	}
 	mergedInputs, err := copierx.TemplateInputs(templatePath, copierx.Inputs(inputs))
@@ -90,13 +94,16 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 		if !ok {
 			return StackInitResult{}, fmt.Errorf("stack template did not render %s", document.Path)
 		}
-		renderedDocuments[document.Path] = data
 		if filepath.Clean(filepath.Join(targetPath, filepath.FromSlash(document.Path))) == filepath.Clean(manifest.Path(preparedRoot)) {
 			stack, err = decodeStackDocument(data)
 			if err != nil {
 				return StackInitResult{}, fmt.Errorf("load rendered stack %s: %w", document.Path, err)
 			}
+			if data, err = recordStackTemplate(stack, data, identity); err != nil {
+				return StackInitResult{}, fmt.Errorf("record the stack's template in %s: %w", document.Path, err)
+			}
 		}
+		renderedDocuments[document.Path] = data
 	}
 	if stack == nil {
 		return StackInitResult{}, fmt.Errorf("stack template rendered no manifest for %s", preparedRoot)
@@ -151,6 +158,46 @@ func pathExistsNonEmpty(path string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// stackTemplateRef is the template ref a stack records for the ref its init
+// was given, once resolveTemplate resolved it to activeRef: activeRef, which
+// names a registry template by its kind-qualified name, with the `@<ref>` the
+// given ref was pinned to, which activeRef leaves off a name. So a stack made
+// from `dev@v1` records `stacks/dev@v1`, and its updates re-render v1, not the
+// registry's current template.
+func stackTemplateRef(given, activeRef string) string {
+	if _, pin := splitTemplateRefPin(given); pin != "" {
+		if base, recorded := splitTemplateRefPin(activeRef); recorded == "" {
+			return base + "@" + pin
+		}
+	}
+	return activeRef
+}
+
+// stackTemplateIdentity is the template block the operator records in a
+// stack's manifest: ref, the template its init or update rendered, and the
+// answers file that template's Copier writes. When that template chains
+// others, the stack's manifest may be one a chained template renders, which
+// names itself; the stack records the template the command named, so `stack
+// update --template` re-renders it, its chain with it.
+func stackTemplateIdentity(ref, templatePath string) (manifest.Template, error) {
+	answersFile, err := copierx.AnswersFile(templatePath)
+	if err != nil {
+		return manifest.Template{}, err
+	}
+	return manifest.Template{Active: ref, AnswersFile: answersFile}, nil
+}
+
+// recordStackTemplate sets the rendered stack's template block to identity
+// and returns the manifest to write: rendered as it is when the template
+// rendered that block, else the stack marshalled with it.
+func recordStackTemplate(stack *manifest.Stack, rendered []byte, identity manifest.Template) ([]byte, error) {
+	if stack.Template != nil && *stack.Template == identity {
+		return rendered, nil
+	}
+	stack.Template = &identity
+	return manifest.Marshal(stack)
 }
 
 // resolveChainTemplate resolves a stack template's chain entry: a path relative

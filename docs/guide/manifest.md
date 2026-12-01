@@ -89,6 +89,13 @@ secrets:
     import: env:GITHUB_TOKEN
 ```
 
+A secret the backend does not hold yet is generated (`generated: true`), or
+read from the environment variable its `import: env:<NAME>` names, then stored
+in the backend and reused from then on; a secret set with `angee secret set`
+is never imported over. An import whose variable is unset or empty fails,
+naming the variable, and stores nothing, so an empty answer at a
+`read -rs` prompt is not kept as the secret.
+
 OpenBao backend:
 
 ```yaml

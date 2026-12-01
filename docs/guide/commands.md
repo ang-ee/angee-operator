@@ -96,12 +96,17 @@ and `143` also read as stopped, since `angee stop` and `angee down` end
 containers with them.
 
 `angee init` renders the `dev` stack template by default. `--template` takes a
-name (`dev`), a pinned name (`dev@v1.2`), an `owner/repo//subpath` reference,
-a GitHub URL, or an absolute path; names resolve from the local template
-search paths first and fall back to the template registry (ang-ee/angee-django,
-or `ANGEE_TEMPLATE_REGISTRY`). See
+name (`dev`), a pinned name (`dev@v1.2`), a `<repo>//<path>[@<ref>]` reference
+whose `<repo>` is a GitHub `owner/name` (cloned over https) or a git URL such
+as `git@github.com:owner/name.git` (cloned over ssh), a GitHub URL, or an
+absolute path; names resolve from the local template search paths first and
+fall back to the template registry (ang-ee/angee-django, or
+`ANGEE_TEMPLATE_REGISTRY`). See
 [Template References](/cli/templates#template-references) for an example of
-each form.
+each form. The stack records the template it was made from, pinned as it was
+given, in `template.active`, and `angee stack update --template` re-renders
+that template and the templates it chains; see
+[The template a stack records](./templates.md#the-template-a-stack-records).
 
 ### Repositories
 
@@ -236,8 +241,10 @@ init prints a notice and renders the template locally instead of failing. A
 reachable operator still handles init remotely.
 
 `angee stack update` regenerates the derived runtime files from `angee.yaml`.
-With `--template` it first re-renders the complete stack template and its chain,
-including files such as `AGENTS.md`, then structurally merges `angee.yaml` and
+With `--template` it first re-renders the stack template `template.active`
+records, at the ref it records, with its whole chain (chained templates' own
+chains included), including files such as `AGENTS.md`, replays the answers
+`template.answers_file` holds, then structurally merges `angee.yaml` and
 regenerates runtime files. User-added manifest keys and operator-managed state
 (`operator`, `workspaces`, `port_leases`, and allocated port values) survive.
 A source declared by hand survives, while a source the template also renders

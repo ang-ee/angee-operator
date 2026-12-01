@@ -2726,6 +2726,12 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 	if ref == "" {
 		return "", "", fmt.Errorf("template reference is empty")
 	}
+	base, pin := splitTemplateRefPin(ref)
+	if repoURL, subpath, ok, err := splitRepositoryTemplateRef(base); err != nil {
+		return "", "", err
+	} else if ok {
+		return p.resolveRepositoryTemplate(ctx, ref, repoURL, subpath, pin)
+	}
 	if isRemoteTemplateRef(ref) {
 		return p.resolveRemoteTemplate(ctx, ref, kind)
 	}
@@ -2735,10 +2741,10 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 		}
 		return ref, ref, nil
 	}
-	if base, pin := splitTemplateRefPin(ref); pin != "" || strings.Contains(base, "//") {
-		// A pinned ref or an explicit owner/repo//subpath never resolves
-		// locally — it names a repository state, so it goes straight to the
-		// registry resolver.
+	if pin != "" || strings.Contains(base, "//") {
+		// A pinned ref never resolves locally — it names a registry state, so
+		// it goes straight to the registry resolver, which also refuses a
+		// `//` ref of no repository form with the forms it takes.
 		return p.resolveRegistryTemplate(ctx, ref, kind)
 	}
 	family := kind + "s"
