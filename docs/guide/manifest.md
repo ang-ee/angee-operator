@@ -671,7 +671,10 @@ can hold commits the remote no longer has. When it holds commits the base
 does not, the slot is still cut at the base, as the source's fetch just
 brought it, with a warning that names both and their commits:
 merge the cache's branch into the slot if the slot needs them, or point the
-branch at the base in the cache. A jj slot starts the same way (below).
+branch at the base in the cache. The warning is in the output of the command
+that cuts the slot, or in the operator's log when the operator cuts it (for
+an `ANGEE_OPERATOR_URL` client or the UI). A jj slot starts the same way
+(below).
 
 ### How the cache follows the manifest
 
@@ -806,7 +809,13 @@ workspaces:
   the source's clone remote (`main@origin`), else the local bookmark. A jj
   slot needs a base. No bookmark or branch is created for it. A local
   bookmark that holds commits the remote one does not is left out, with the
-  same warning as for a worktree slot.
+  same warning as for a worktree slot. A worktree slot looks first at the
+  remote branch the cache's branch tracks, and then on the other remotes; a
+  jj slot looks only on the clone remote. The two start at the same commit
+  once the cache's branch tracks the clone remote, as a fresh clone's does
+  and as `source fetch` and `source pull` set it (bring-up and create only
+  warn while it tracks another). A base only another remote has is refused
+  for a jj slot.
 - **Its name.** The jj workspace is named `<stack>--<workspace>`, with
   `--<slot>` added when a workspace has several jj slots of one primary. The
   name is computed from the manifest, never stored, so none of the stack,

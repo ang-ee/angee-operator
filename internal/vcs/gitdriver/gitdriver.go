@@ -193,7 +193,11 @@ func baseRefs(ctx context.Context, client git.Client, dir, base, baseRemote stri
 // `source pull` moves the branch, and a rewrite of the remote's history
 // leaves it on commits the remote no longer has. remote reports that ref is
 // that counterpart. When neither exists, base itself is returned for git to
-// resolve.
+// resolve. The counterpart is SyncBaseRef's: the branch the cache's branch
+// tracks, else the clone remote's, else another remote's. The jj driver
+// takes the clone remote's alone (baseCandidates), so the two start at one
+// commit once the cache's branch tracks the clone remote, as a fresh
+// clone's does and as `source fetch` and `source pull` set it.
 func startRef(ctx context.Context, client git.Client, dir, base, baseRemote string) (ref string, remote bool) {
 	for ref := range eachBaseRef(ctx, client, dir, base, baseRemote) {
 		return ref, ref != base

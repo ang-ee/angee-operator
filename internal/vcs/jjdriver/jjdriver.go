@@ -236,7 +236,9 @@ type baseCandidate struct {
 // slot with base ref on remote: ref on remote (origin when remote is empty),
 // then the local bookmark ref. jj's git pseudo-remote, which mirrors the
 // colocated repository's own branches, is never the base's remote. Status
-// counts against the first that exists, and Add starts a slot on it.
+// counts against the first that exists, and Add starts a slot on it. The git
+// driver looks first at the branch the cache's branch tracks
+// (git.Client.SyncBaseRef); the two agree once that is the clone remote's.
 func baseCandidates(ref, remote string) []baseCandidate {
 	var candidates []baseCandidate
 	if remote = baseRemote(remote); remote != gitRemote {
