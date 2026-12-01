@@ -201,7 +201,10 @@ func (p *Platform) WorkspaceCreate(ctx context.Context, req api.WorkspaceCreateR
 		cancel()
 	}()
 	finishSources := logctx.Step(ctx, "materializing workspace sources")
-	workspaceSources, sourceCleanup, err = p.materializeWorkspaceSources(ctx, stack, name, workspacePath, metadata, inputs, allocations, req.Sync)
+	var warnings []string
+	workspaceSources, sourceCleanup, err = p.materializeWorkspaceSources(
+		vcs.CollectLocalBaseWarnings(ctx, &warnings), stack, name, workspacePath, metadata, inputs, allocations, req.Sync,
+	)
 	finishSources(err)
 	if err != nil {
 		return api.WorkspaceRef{}, err
@@ -280,7 +283,9 @@ func (p *Platform) WorkspaceCreate(ctx context.Context, req api.WorkspaceCreateR
 	}
 	finishSaving(nil)
 	committed = true
-	return workspaceRef(name, workspacePath, workspace), nil
+	result = workspaceRef(name, workspacePath, workspace)
+	result.Warnings = warnings
+	return result, nil
 }
 
 func defaultWorkspaceStackName(root string) string {

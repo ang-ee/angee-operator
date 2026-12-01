@@ -6,6 +6,24 @@ latest tag.
 
 ## Unreleased
 
+## v0.29.2 — 2026-12-01
+
+### Fixed
+
+- Repository templates and sources pinned to full commit IDs can now be
+  cloned into an empty cache. The new checkout is detached at the pin.
+
+- Workspace create and repair return warnings when a new slot starts from
+  its fetched base and the source cache holds local commits the remote base
+  lacks. The CLI prints the warnings in text mode. JSON, REST and GraphQL
+  results carry them for clients.
+
+### Internal
+
+- Stack initialization records template identity in the manifest it writes.
+  The framework templates now leave this block to the operator, so a
+  duplicate identity in the rendered bytes no longer bypasses marshaling.
+
 ## v0.29.1 — 2026-12-01
 
 ### Fixed

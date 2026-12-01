@@ -588,6 +588,11 @@ angee workspace destroy <name> [--purge]
 `angee ws` is an alias for `angee workspace`, so `angee ws ls` and
 `angee ws status <name>` are equivalent to their long forms.
 
+When a slot starts from its fetched base and the cache's local base holds
+commits the remote base lacks, `workspace create` and `workspace repair`
+report a warning with both refs and commit IDs. Text commands print warnings
+on stderr; `--json` includes them in the result's `warnings` field.
+
 `workspace update -i` reviews recorded answers before re-rendering; see
 [Interactive template updates](#interactive-template-updates).
 

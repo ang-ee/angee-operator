@@ -491,6 +491,101 @@ func TestCloneRefNamesTheRemote(t *testing.T) {
 	}
 }
 
+func TestCloneRefChecksOutAFullCommitWithoutChangingBranchOrTagClones(t *testing.T) {
+	isolateGitConfig(t)
+	ctx := t.Context()
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	runGit(t, "", "init", "-b", "main", repo)
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "pin")
+	client := New()
+	pin, err := client.Commit(ctx, repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "tag", "release", pin)
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "later")
+	tip, err := client.Commit(ctx, repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := "file://" + filepath.ToSlash(repo)
+	for _, tc := range []struct {
+		name, ref, commit, branch string
+	}{
+		{"branch", "main", tip, "main"},
+		{"tag", "release", pin, ""},
+		{"full commit", pin, pin, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := filepath.Join(base, tc.name)
+			if err := client.CloneRef(ctx, remote, dest, tc.ref, "upstream"); err != nil {
+				t.Fatalf("CloneRef(%s): %v", tc.ref, err)
+			}
+			if head, err := client.Commit(ctx, dest, "HEAD"); err != nil || head != tc.commit {
+				t.Fatalf("HEAD = %s, %v; want %s", head, err, tc.commit)
+			}
+			if branch, err := client.runText(ctx, dest, "branch", "--show-current"); err != nil || branch != tc.branch {
+				t.Fatalf("branch = %q, %v; want %q", branch, err, tc.branch)
+			}
+			if got := configValue(t, dest, "remote.upstream.url"); got != remote {
+				t.Fatalf("remote.upstream.url = %q, want %q", got, remote)
+			}
+		})
+	}
+	const hexTagWidth = 64 // A 64-digit tag is valid in this SHA-1 test repository.
+	hexTag := strings.Repeat("e", hexTagWidth)
+	runGit(t, repo, "tag", hexTag)
+	dest := filepath.Join(base, "existing")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalidPin := range []string{strings.Repeat("f", len(pin)), hexTag} {
+		if err := client.CloneRef(ctx, remote, dest, invalidPin, "upstream"); err == nil {
+			t.Fatalf("CloneRef of invalid pin %s succeeded", invalidPin)
+		}
+		if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+			t.Fatalf("destination after failed clone = %v, %v; want the original empty directory", entries, err)
+		}
+	}
+	if err := client.CloneRef(ctx, remote, dest, pin, "upstream"); err != nil {
+		t.Fatalf("CloneRef retry: %v", err)
+	}
+	if err := client.CheckoutDetached(ctx, dest, hexTag); err == nil {
+		t.Fatal("CheckoutDetached accepted the mutable hex tag as a pin")
+	}
+}
+
+func TestCloneRefFetchesACommitAvailableOnlyByID(t *testing.T) {
+	isolateGitConfig(t)
+	ctx := t.Context()
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	runGit(t, "", "init", "-b", "main", repo)
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "root")
+	runGit(t, repo, "checkout", "-b", "hidden")
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "hidden pin")
+	client := New()
+	pin, err := client.Commit(ctx, repo, "hidden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "checkout", "main")
+	runGit(t, repo, "config", "uploadpack.hideRefs", "refs/heads/hidden")
+	runGit(t, repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+	runGit(t, "", "config", "--global", "clone.defaultRemoteName", "custom")
+	dest := filepath.Join(base, "clone")
+	if err := client.CloneRef(ctx, "file://"+filepath.ToSlash(repo), dest, pin, ""); err != nil {
+		t.Fatalf("CloneRef of a commit available by ID: %v", err)
+	}
+	if head, err := client.Commit(ctx, dest, "HEAD"); err != nil || head != pin {
+		t.Fatalf("HEAD = %s, %v; want %s", head, err, pin)
+	}
+	if remotes, err := client.Remotes(ctx, dest); err != nil || !slices.Equal(remotes, []string{"custom"}) {
+		t.Fatalf("remotes = %q, %v; want custom", remotes, err)
+	}
+}
+
 // The push URL and push default setters: SetPushURL leaves one push URL however
 // many there were, UnsetPushURL removes them all, and neither touches the fetch
 // URL.

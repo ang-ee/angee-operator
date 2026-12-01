@@ -454,6 +454,10 @@ POST  /workspaces/{name}/sync-base
 POST  /workspaces/{name}/repair
 ```
 
+The workspace create and repair responses include a `warnings` list when a
+newly cut slot leaves local base commits behind. The warnings describe which
+base the operator used, which commits remain local, and where to find them.
+
 Workspaces are a pure file primitive — `POST /workspaces` renders Copier
 output and materializes sources, but the operator never starts services
 on a workspace's behalf, and a workspace renders no stack: a workspace
@@ -843,8 +847,9 @@ and mutation fields corresponding to the REST operations. Workspace source types
 use the same branch-identity fields as REST (`branch`, `currentRef`, `state`),
 and `workspaceSyncBase(name:, method:)` mirrors the REST `sync-base` endpoint.
 `workspaceRepair(name:)` mirrors REST `repair` and returns a
-`WorkspaceRepairResult { workspace path ok slots { slot source path action
-reason status { ... } } }`. When some slots failed, the response carries the
+`WorkspaceRepairResult { workspace path ok warnings slots { slot source path action
+reason status { ... } } }`. GraphQL clients can also select `warnings` on the
+`WorkspaceRef` returned by `insert_workspaces_one`. When some slots failed, the response carries the
 result as `data` and also an entry in `errors` naming the failed slots.
 
 The schema source lives at `internal/operator/schema.graphql`; generated gqlgen

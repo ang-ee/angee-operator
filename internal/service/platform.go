@@ -279,7 +279,7 @@ func (p *Platform) materializeDeclaredWorkspaces(ctx context.Context, stack *man
 			return cut, err
 		}
 		finish := logctx.Step(ctx, "materializing workspace "+name)
-		_, err := p.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{
+		ref, err := p.WorkspaceCreate(ctx, api.WorkspaceCreateRequest{
 			Template: workspace.Template,
 			Name:     name,
 			Inputs:   workspace.Inputs,
@@ -287,6 +287,9 @@ func (p *Platform) materializeDeclaredWorkspaces(ctx context.Context, stack *man
 		finish(err)
 		if err != nil {
 			return cut, fmt.Errorf("materialize declared workspace %q: %w", name, err)
+		}
+		for _, warning := range ref.Warnings {
+			logctx.From(ctx).Warn(warning)
 		}
 		cut = true
 	}

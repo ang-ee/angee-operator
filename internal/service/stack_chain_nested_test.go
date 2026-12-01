@@ -445,7 +445,7 @@ _answers_file: .copier-answers.stack.yml
 _angee:
   kind: stack
   name: local
-`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: inst\ntemplate:\n  active: {{ _src_path }}\n  answers_file: .copier-answers.stack.yml\n"})
+`, map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: inst\n"})
 		target := filepath.Join(t.TempDir(), "stack")
 		p, _ := New(base)
 		if _, err := p.StackInit(ctx, "local", target, nil, false); err != nil {
@@ -627,6 +627,33 @@ func TestStackInitRecordsTheRepositoryTemplateRefAsGiven(t *testing.T) {
 	}
 	if stack := loadStackAt(t, target); stack.Template == nil || *stack.Template != want {
 		t.Fatalf("template after update = %+v, want %+v", stack.Template, want)
+	}
+}
+
+func TestStackInitColdClonesATemplateAtAFullCommitPin(t *testing.T) {
+	isolateTemplateCache(t)
+	dir, _ := githubRemotes(t)
+	repo := filepath.Join(dir, "framework.git")
+	pin := strings.TrimSpace(runGitOutput(t, repo, "rev-parse", "HEAD"))
+	mustWriteFile(t, filepath.Join(repo, "templates", "projects", "web", "template", "transport.txt.jinja"), "later\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "later")
+	runGit(t, repo, "update-ref", "refs/heads/"+pin, "HEAD")
+	ref := "https://github.com/acme/framework.git//templates/stacks/dev@" + pin
+	target := filepath.Join(t.TempDir(), "stack")
+	p, _ := New(t.TempDir())
+	if _, err := p.StackInit(t.Context(), ref, target, map[string]string{"project_name": "shop"}, false); err != nil {
+		t.Fatalf("StackInit at full commit pin: %v", err)
+	}
+	if stack := loadStackAt(t, target); stack.Template == nil || stack.Template.Active != ref {
+		t.Fatalf("template = %+v, want %s", stack.Template, ref)
+	}
+	if got := readChainFile(t, filepath.Join(target, "transport.txt")); got != "https\n" {
+		t.Fatalf("transport.txt = %q, want https", got)
+	}
+	stackPlatform, _ := New(target)
+	if result, err := stackPlatform.StackUpdateFromTemplate(t.Context(), StackUpdateTemplateOptions{}); err != nil || result.Changed {
+		t.Fatalf("update = %+v, %v; want up to date at the same pin", result, err)
 	}
 }
 

@@ -246,7 +246,15 @@ type LocalBase struct {
 	LeftOut int
 }
 
-// WarnLocalBaseLeftOut warns, through ctx's logger, that the slot was cut at
+type localBaseWarningsKey struct{}
+
+// CollectLocalBaseWarnings puts local-base divergence warnings in an operation
+// result instead of sending them to the logger. Slot creation is sequential.
+func CollectLocalBaseWarnings(ctx context.Context, warnings *[]string) context.Context {
+	return context.WithValue(ctx, localBaseWarningsKey{}, warnings)
+}
+
+// WarnLocalBaseLeftOut warns that the slot was cut at
 // its base's remote ref while the primary's own ref of that name holds
 // commits the remote one does not: history the remote has rewritten since,
 // as a force-push leaves a shared cache, or work never pushed. Add never
@@ -257,9 +265,14 @@ func WarnLocalBaseLeftOut(ctx context.Context, s Slot, base LocalBase) {
 	if base.LeftOut == 0 {
 		return
 	}
-	logctx.From(ctx).Warn(fmt.Sprintf("slot %s starts at %s (%s), not at %s (%s) of %s: %s holds %d commit(s) %s does not (history the remote rewrote, or work never pushed), which the slot does not have. Merge %s into the slot if it needs them, or point %s at %s in %s.",
+	text := fmt.Sprintf("slot %s starts at %s (%s), not at %s (%s) of %s: %s holds %d commit(s) %s does not (history the remote rewrote, or work never pushed), which the slot does not have. Merge %s into the slot if it needs them, or point %s at %s in %s.",
 		s.Path, base.Start, strings.Join(ShortIDs(base.StartCommits), ", "), base.Local, strings.Join(ShortIDs(base.LocalCommits), ", "), s.Primary,
-		base.Local, base.LeftOut, base.Start, base.Local, base.Local, base.Start, s.Primary))
+		base.Local, base.LeftOut, base.Start, base.Local, base.Local, base.Start, s.Primary)
+	if warnings, ok := ctx.Value(localBaseWarningsKey{}).(*[]string); ok {
+		*warnings = append(*warnings, text)
+		return
+	}
+	logctx.From(ctx).Warn(text)
 }
 
 // ShortID is a commit id cut to the 12 characters jj shows by default.

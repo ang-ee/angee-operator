@@ -70,9 +70,12 @@ workspace ref uses `workspaces/` and a service ref `services/`.
 | `<name>` | `dev` | `stacks/dev`, from the [local search paths](#local-resolution), then the template registry. |
 | `<kind>/<name>` | `stacks/dev` | The same, with the kind spelled out. The kind must be the one the command renders: `angee init --template workspaces/dev-pr` is refused. |
 | `<repo>//<path>` | `ang-ee/angee-django//templates/stacks/dev`, `git@github.com:acme/angee-shop.git//templates/stacks/dev` | The template at `<path>` in that repository. The double slash separates the repository from the path. |
-| any of the above + `@<ref>` | `dev@main`, `ang-ee/angee-django//templates/stacks/dev@v0.3.0` | The same template at a branch or tag of the registry (or of `<repo>`). A pinned ref skips the local search. |
+| any of the above + `@<ref>` | `dev@main`, `ang-ee/angee-django//templates/stacks/dev@v0.3.0` | The same template at a branch, tag or full commit ID of the registry (or of `<repo>`). A pinned ref skips the local search. |
 | Absolute path | `/home/me/templates/stacks/dev` | That template directory, used as is. |
 | GitHub URL | `https://github.com/ang-ee/angee-django/tree/main/templates/stacks/dev` | The template path in that repository, at the branch in `/tree/<ref>/` or `?ref=<ref>`, or the default branch when neither is given. |
+
+A 40- or 64-digit hexadecimal ref always pins that exact commit. The same
+syntax applies to a source repository's `default_ref`.
 
 `<repo>` is read as [`--repository`](#repositories-as-inputs) reads a
 repository, and cloned over the transport it is written with: a GitHub

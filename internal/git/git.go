@@ -10,6 +10,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -628,19 +629,75 @@ func (c Client) Clone(ctx context.Context, repo, dest string, args ...string) er
 	return err
 }
 
+// IsFullObjectID reports whether ref has the syntax of a SHA-1 or SHA-256
+// object ID. The full-width hexadecimal spellings are reserved for pins.
+func IsFullObjectID(ref string) bool {
+	if len(ref) != 40 && len(ref) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(ref)
+	return err == nil
+}
+
 // CloneRef clones repo into dest with ref checked out (the remote's default
 // branch when empty), naming the remote remote. Callers name it, origin
 // included: without --origin git takes the name from the user's
-// clone.defaultRemoteName, which the caller does not know.
+// clone.defaultRemoteName, which the caller does not know. A full object
+// ID pins a detached commit. Git's clone --branch accepts branch and tag
+// names, so use a checkout after cloning for object IDs.
 func (c Client) CloneRef(ctx context.Context, repo, dest, ref, remote string) error {
 	args := []string{}
 	if remote != "" {
 		args = append(args, "--origin", remote)
 	}
+	if IsFullObjectID(ref) {
+		return c.cloneCommit(ctx, repo, dest, ref, append(args, "--no-checkout"))
+	}
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
 	return c.Clone(ctx, repo, dest, args...)
+}
+
+func (c Client) cloneCommit(ctx context.Context, repo, dest, ref string, args []string) (retErr error) {
+	if err := c.Clone(ctx, repo, dest, args...); err != nil {
+		return err
+	}
+	// A successful no-checkout clone owns the contents of this formerly empty
+	// destination. Keep the directory itself on failure, as it can be a mount.
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		defer func() { _ = root.Close() }()
+		if retErr == nil {
+			return
+		}
+		entries, err := fs.ReadDir(root.FS(), ".")
+		retErr = errors.Join(retErr, err)
+		for _, entry := range entries {
+			retErr = errors.Join(retErr, root.RemoveAll(entry.Name()))
+		}
+	}()
+
+	commit, err := c.detachedCommit(ctx, dest, ref)
+	if err != nil {
+		// A server may make a commit available by ID without advertising a
+		// branch or tag that would send it in the initial clone.
+		remotes, err := c.Remotes(ctx, dest)
+		if err != nil {
+			return err
+		}
+		if len(remotes) != 1 {
+			return fmt.Errorf("clone at %s should have one remote, got %v", dest, remotes)
+		}
+		if _, err := c.runNetwork(ctx, dest, dest, "git fetch pinned commit", "fetch", EndOfOptions, remotes[0], ref); err != nil {
+			return err
+		}
+		return c.CheckoutDetached(ctx, dest, ref)
+	}
+	return c.checkoutDetachedCommit(ctx, dest, commit)
 }
 
 func (c Client) Fetch(ctx context.Context, dir string) error {
@@ -822,13 +879,28 @@ func canonicalWorktreePath(path string) (string, error) {
 // CheckoutDetached detaches the checkout at dir at ref. ref is resolved to a
 // commit first and the commit ID is checked out: before git 2.44, checkout
 // does not honour --end-of-options, so the ID is what keeps an option-shaped
-// ref from being read as an option.
+// ref from being read as an option. A full object ID must resolve to itself.
 func (c Client) CheckoutDetached(ctx context.Context, dir, ref string) error {
-	commit, err := c.runText(ctx, dir, "rev-parse", "--verify", EndOfOptions, ref+"^{commit}")
+	commit, err := c.detachedCommit(ctx, dir, ref)
 	if err != nil {
 		return err
 	}
-	_, err = c.Run(ctx, dir, "checkout", "--detach", commit)
+	return c.checkoutDetachedCommit(ctx, dir, commit)
+}
+
+func (c Client) detachedCommit(ctx context.Context, dir, ref string) (string, error) {
+	commit, err := c.Commit(ctx, dir, ref)
+	if err != nil {
+		return "", err
+	}
+	if IsFullObjectID(ref) && !strings.EqualFold(ref, commit) {
+		return "", fmt.Errorf("commit pin %q resolves to a different commit %s", ref, commit)
+	}
+	return commit, nil
+}
+
+func (c Client) checkoutDetachedCommit(ctx context.Context, dir, commit string) error {
+	_, err := c.Run(ctx, dir, "checkout", "--detach", commit)
 	return err
 }
 

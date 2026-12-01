@@ -232,6 +232,8 @@ type WorkspaceRef struct {
 	PlaywrightMCPURL   string         `json:"playwright_mcp_url,omitempty"`
 	TTL                string         `json:"ttl,omitempty"`
 	TTLExpiresAt       *time.Time     `json:"ttl_expires_at,omitempty"`
+	// Warnings holds slot base warnings from creation only.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type WorkspaceStatusResponse struct {
@@ -731,6 +733,7 @@ type WorkspaceRepairResult struct {
 	Path      string                `yaml:"path" json:"path"`
 	OK        bool                  `yaml:"ok" json:"ok"`
 	Slots     []WorkspaceRepairSlot `yaml:"slots" json:"slots"`
+	Warnings  []string              `yaml:"warnings,omitempty" json:"warnings,omitempty"`
 }
 
 // WorkspaceRepairSlot reports what repair did with one source slot. Action is
