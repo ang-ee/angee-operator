@@ -129,7 +129,8 @@ func (p *Platform) StackInit(ctx context.Context, template string, targetPath st
 	}
 	// The stack's files, its `templates` link among them, are in place, so
 	// the template is recorded by a ref that resolves to it from the stack.
-	identity, err := stackTemplateIdentity(recordedStackTemplateRef(source, template, preparedRoot), templatePath)
+	pendingLink := pendingTemplatesLink(targetPath, preparedRoot, prepared.Result().Changes)
+	identity, err := stackTemplateIdentity(recordedStackTemplateRef(source, template, preparedRoot, pendingLink), templatePath)
 	if err == nil {
 		renderedDocuments[stackDocument], err = recordStackTemplate(stack, renderedDocuments[stackDocument], identity)
 	}
@@ -178,9 +179,11 @@ func pathExistsNonEmpty(path string) (bool, error) {
 //     so when a local template answers it from the stack's root and is not
 //     this one, the registry template is recorded by its repository ref.
 //   - A local template: its name when the name resolves from the stack's
-//     root to this directory (through the stack's `templates` link, say),
-//     else its absolute path.
-func recordedStackTemplateRef(source templateSource, given, stackRoot string) string {
+//     root to this directory (through the stack's `templates` link, say), or
+//     when it resolves to nothing there yet but the render placed a templates
+//     link that will (pendingLink): the stack then follows its own template
+//     checkout once it is cut. Else its absolute path.
+func recordedStackTemplateRef(source templateSource, given, stackRoot string, pendingLink bool) string {
 	switch {
 	case source.Registry:
 		base, pin := splitTemplateRefPin(given)
@@ -194,10 +197,42 @@ func recordedStackTemplateRef(source templateSource, given, stackRoot string) st
 	case source.Checkout != "", filepath.IsAbs(given):
 		return source.Ref
 	}
-	if local := localTemplate(stackRoot, "", given, source.Ref); local != "" && resolvedPath(local) == resolvedPath(source.Path) {
+	local := localTemplate(stackRoot, "", given, source.Ref)
+	if local != "" && resolvedPath(local) == resolvedPath(source.Path) || local == "" && pendingLink {
 		return source.Ref
 	}
 	return source.Path
+}
+
+// pendingTemplatesLink reports whether the render placed, at the stack root,
+// a `.templates` or `templates` symlink that points inside the stack root and
+// resolves to nothing yet: the stack's own template checkout to come, such as
+// the framework's `templates -> workspaces/src/angee/templates` before
+// `angee dev` cuts that slot. rendered is what the render placed, by path
+// relative to target. A link to elsewhere on the machine, or one the render
+// did not place, is no promise of the stack's own templates.
+func pendingTemplatesLink(target, stackRoot string, rendered []copierx.Change) bool {
+	placed := map[string]bool{}
+	for _, change := range rendered {
+		if change.Kind != copierx.ChangeDelete {
+			placed[change.Path] = true
+		}
+	}
+	for _, name := range []string{".templates", "templates"} {
+		link := filepath.Join(stackRoot, name)
+		rel, err := filepath.Rel(target, link)
+		if err != nil || !placed[filepath.ToSlash(rel)] {
+			continue
+		}
+		dest, err := os.Readlink(link)
+		if err != nil || filepath.IsAbs(dest) || !pathInside(stackRoot, filepath.Join(stackRoot, dest)) {
+			continue
+		}
+		if _, err := os.Stat(link); os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
 }
 
 // stackTemplateIdentity is the template block the operator records in a
@@ -230,23 +265,21 @@ func recordStackTemplate(stack *manifest.Stack, rendered []byte, identity manife
 // lives there (`../../projects/web`), otherwise through the shared resolver,
 // which takes a name, a repository or GitHub URL, or an absolute path.
 //
-// A template fetched from a repository is confined to it. Its relative refs
-// must stay inside its checkout, symlinks resolved, and it chains no local
-// template by absolute path or local repository (file://): what it reaches
-// on the machine is what a name resolves to, as for the stack's own refs. A
-// local template's relative refs may leave its directory, as `..` does in
-// the templates the user keeps.
+// A template fetched from a repository is confined to it. A relative ref
+// takes its checkout, and must stay inside it, symlinks resolved
+// (templateSource.confined, as every repository template is); and it chains
+// no local template by absolute path or local repository (file://): what it
+// reaches on the machine is what a name resolves to, as for the stack's own
+// refs. A local template's relative refs may leave its directory, as `..`
+// does in the templates the user keeps.
 func (p *Platform) resolveChainTemplate(ctx context.Context, parent templateSource, ref string) (templateSource, error) {
 	fromRepository := parent.Checkout != ""
 	if ref != "" && !filepath.IsAbs(ref) && !isRemoteTemplateRef(ref) {
 		candidate := filepath.Clean(filepath.Join(parent.Path, filepath.FromSlash(ref)))
 		if _, err := os.Stat(filepath.Join(candidate, "copier.yml")); err == nil {
-			if fromRepository && !pathInside(resolvedPath(parent.Checkout), resolvedPath(candidate)) {
-				return templateSource{}, fmt.Errorf("%q leaves the repository the template chaining it was fetched from", ref)
-			}
 			child := parent
 			child.Path, child.Ref = candidate, ref
-			return child, nil
+			return child, child.confined()
 		}
 	}
 	if fromRepository {

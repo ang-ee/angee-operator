@@ -2726,10 +2726,22 @@ func (p *Platform) resolveTemplate(ctx context.Context, ref, kind string) (path,
 }
 
 // resolveTemplateSource resolves a template ref to its directory, and says
-// where that came from (templateSource).
+// where that came from (templateSource). A template fetched from a
+// repository is refused when its directory lies outside the checkout
+// (templateSource.confined), whatever form of ref named it.
 func (p *Platform) resolveTemplateSource(ctx context.Context, ref, kind string) (source templateSource, retErr error) {
 	finish := logctx.Step(ctx, "resolving template "+logctx.RedactURL(ref))
 	defer func() { finish(retErr) }()
+	source, err := p.locateTemplateSource(ctx, ref, kind)
+	if err != nil {
+		return templateSource{}, err
+	}
+	return source, source.confined()
+}
+
+// locateTemplateSource is resolveTemplateSource before the checkout
+// containment check.
+func (p *Platform) locateTemplateSource(ctx context.Context, ref, kind string) (templateSource, error) {
 	if ref == "" {
 		return templateSource{}, fmt.Errorf("template reference is empty")
 	}
@@ -2764,7 +2776,7 @@ func (p *Platform) resolveTemplateSource(ctx context.Context, ref, kind string) 
 	}
 	// Every local candidate missed: fall through to the template registry so a
 	// clean machine resolves the conventional names remotely.
-	source, err = p.resolveRegistryTemplate(ctx, ref, kind)
+	source, err := p.resolveRegistryTemplate(ctx, ref, kind)
 	if err != nil {
 		return templateSource{}, registryFallbackError(ref, err)
 	}

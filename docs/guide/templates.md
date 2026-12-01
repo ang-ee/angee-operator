@@ -93,8 +93,8 @@ that carries a credential is refused in every form, before anything is
 cloned: a password or a user in an https URL, a GitHub URL included, and a
 query or fragment (other than a GitHub URL's `?ref=`). `ANGEE_TEMPLATE_REGISTRY`
 is read the same way: an `owner/name`, an ssh remote such as
-`git@github.com:acme/templates.git`, an https URL or a local path, with no
-credential and no `@<ref>`.
+`git@github.com:acme/templates.git` or an https URL, with no credential and
+no `@<ref>`, or an absolute local path, taken as written.
 
 A relative path such as `./templates/stacks/dev` is not a template
 reference: name the template (`stacks/dev`) or pass an absolute path. An
@@ -330,8 +330,11 @@ _angee:
   a GitHub URL) is confined to it: a relative ref that leaves its checkout,
   directly or through a symlink, is refused, and so is an absolute path or a
   `file://` repository. What it reaches on the machine is what a name
-  resolves to, as for your own refs. A local template's relative refs may
-  leave its directory.
+  resolves to, as for your own refs. Whatever ref names a template in a
+  repository, at the top or in a chain, its directory must lie inside that
+  repository's checkout, symlinks resolved: a template path that is a
+  symlink out of the repository is refused. A local template's relative
+  refs may leave its directory.
 - **Inputs.** A chained template inherits every input of the template that
   chains it. The entry's `inputs`, substituted with `${inputs.*}` against
   the chaining template's inputs, override them, and the chained template's
@@ -395,8 +398,12 @@ template init rendered, as `stack update --template` resolves it:
   template is recorded by its repository ref instead
   (`https://github.com/ang-ee/angee-django.git//templates/stacks/dev`);
 - a local template by its name when the name resolves from the stack's root
-  to the same directory (through the stack's `templates` link, say), and
-  otherwise by its absolute path: a name found only where the command ran
+  to the same directory (through the stack's `templates` link, say), or when
+  it resolves to nothing there yet but the render itself placed a
+  `templates` or `.templates` link at the stack root that points inside the
+  stack: the framework's `templates -> workspaces/src/angee/templates`,
+  before `angee dev` cuts that slot, so the stack follows its own slot.
+  Otherwise by its absolute path: a name found only where the command ran
   would not be found again;
 - an absolute path as given.
 

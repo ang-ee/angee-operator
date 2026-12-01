@@ -54,12 +54,14 @@ latest tag.
   not the registry's current `stacks/dev`, and one made from a product
   template re-renders the product template. Move a stack to another ref by
   editing `template.active` and running `stack update --template`.
-  - A framework stack made with `-t dev` from inside a framework checkout,
-    whose `templates` link does not resolve yet, now records the
-    checkout's absolute path where it recorded `stacks/dev`; one made from
-    the registry still records `stacks/dev`. An instance stack
-    (`stacks/local`), which rendered its own `_src_path`, keeps recording
-    a path that its updates find.
+  - A framework stack made with `-t dev` from inside a framework checkout
+    still records `stacks/dev`, and follows its own src slot once
+    `angee dev` cuts it, as before: the render placed its `templates` link,
+    which points inside the stack and resolves to nothing yet. A name found
+    where the command ran, with no such link, is recorded as its absolute
+    path. One made from the registry still records `stacks/dev`. An
+    instance stack (`stacks/local`), which rendered its own `_src_path`,
+    keeps recording a path that its updates find.
   - **Upgrade:** existing stacks keep the template their manifest records
     (or, with none, their answers file's `_src_path`); the first `stack
     update --template` writes both fields where the manifest left one out,
@@ -84,8 +86,11 @@ latest tag.
 - **A template fetched from a repository is confined to it.** Its chain's
   relative refs may not leave its checkout, directly or through a symlink,
   and it may chain no local template by absolute path or `file://`
-  repository; the refusal names the chain. Local templates keep their
-  `..` refs.
+  repository; the refusal names the chain. Every template fetched from a
+  repository, whatever ref names it (a `<repo>//<path>`, a registry name, a
+  GitHub URL, at the top or in a chain), must lie inside its checkout,
+  symlinks resolved, so a template path that is a symlink out of the
+  repository is refused. Local templates keep their `..` refs.
 
 ### Fixed
 
@@ -98,7 +103,8 @@ latest tag.
 - **`ANGEE_TEMPLATE_REGISTRY` takes any repository.** It is read as
   `--repository` reads one, so `git@github.com:acme/templates.git` is
   cloned over ssh; it used to become
-  `https://github.com/git@github.com:acme/templates.git.git`.
+  `https://github.com/git@github.com:acme/templates.git.git`. An absolute
+  local path is taken as written, a space or an `@` included.
 - **An empty imported secret is refused.** An `import: env:<NAME>` whose
   variable is set but empty, as pressing Enter at a `read -rs` prompt
   leaves it, was stored as the secret for good. It now fails as an unset

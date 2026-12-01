@@ -45,8 +45,10 @@ _angee:
 
 // A template fetched from a repository cannot reach a template outside its
 // checkout: not by a relative ref that leaves it (the review's probe), not
-// through a symlink inside it, not by an absolute path, and not by a local
-// file:// repository. The refusal names the chain, and nothing is rendered.
+// through a symlink inside it, not by a repository ref whose template path is
+// a symlink out (the review's P5b), not by an absolute path, and not by a
+// local file:// repository. The refusal names the chain, and nothing is
+// rendered. Nor can a top-level ref name such a symlinked path (P5).
 func TestStackInitConfinesARepositoryTemplatesChainToItsCheckout(t *testing.T) {
 	ctx := context.Background()
 	isolateTemplateCache(t)
@@ -59,13 +61,18 @@ func TestStackInitConfinesARepositoryTemplatesChainToItsCheckout(t *testing.T) {
 		files          map[string]string
 		want           string
 	}{
-		{name: "a relative ref that leaves it", chainRef: strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(victim), "/"), want: "leaves the repository the template chaining it was fetched from"},
-		{name: "a symlink inside it", chainRef: "../linked", files: map[string]string{"templates/stacks/linked": "-> " + victim}, want: "leaves the repository the template chaining it was fetched from"},
+		{name: "a relative ref that leaves it", chainRef: strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(victim), "/"), want: "leaves the repository it was fetched from"},
+		{name: "a symlink inside it", chainRef: "../linked", files: map[string]string{"templates/stacks/linked": "-> " + victim}, want: `template "../linked" leaves the repository it was fetched from`},
+		{name: "a repository ref whose path is a symlink out", chainRef: "acme/evil//templates/stacks/linked@main", files: map[string]string{"templates/stacks/linked": "-> " + victim}, want: `template "acme/evil//templates/stacks/linked@main" leaves the repository it was fetched from`},
 		{name: "an absolute path", chainRef: victim, want: "is a local path, which a template fetched from a repository cannot chain"},
 		{name: "a local repository", chainRef: "file://" + filepath.ToSlash(victimRepo) + "//templates/stacks/dev", want: "is a local repository, which a template fetched from a repository cannot chain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "evil.git"), tc.chainRef, tc.files)
+			// github.com/acme/evil is this repository, over https.
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+filepath.ToSlash(filepath.Dir(repo))+"/.insteadOf")
+			t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/")
 			ref := "file://" + filepath.ToSlash(repo) + "//templates/stacks/dev@main"
 			target := filepath.Join(t.TempDir(), "stack")
 			p, _ := New(t.TempDir())
@@ -79,6 +86,35 @@ func TestStackInitConfinesARepositoryTemplatesChainToItsCheckout(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a top-level ref whose path is a symlink out", func(t *testing.T) {
+		repo := writeTemplateRepository(t, filepath.Join(t.TempDir(), "evil.git"), "../../projects/web", map[string]string{"templates/stacks/linked": "-> " + victim})
+		ref := "file://" + filepath.ToSlash(repo) + "//templates/stacks/linked@main"
+		target := filepath.Join(t.TempDir(), "stack")
+		p, _ := New(t.TempDir())
+		_, err := p.StackInit(ctx, ref, target, nil, false)
+		if want := fmt.Sprintf("template %q leaves the repository it was fetched from", ref); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("StackInit error = %v, want %q", err, want)
+		}
+		if rendered, statErr := pathExistsNonEmpty(target); rendered || statErr != nil {
+			t.Fatalf("a refused ref rendered into its target: %v, %v", rendered, statErr)
+		}
+	})
+	t.Run("a registry name whose path is a symlink out", func(t *testing.T) {
+		registry := filepath.Join(t.TempDir(), "registry")
+		if err := os.MkdirAll(filepath.Join(registry, "templates", "stacks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(registry, "templates", "stacks", "dev")); err != nil {
+			t.Fatal(err)
+		}
+		commitTemplateRepo(t, registry)
+		t.Setenv(templateRegistryEnv, registry)
+		p, _ := New(t.TempDir())
+		_, _, err := p.resolveTemplate(ctx, "dev@main", "stack")
+		if want := `template "stacks/dev" leaves the repository it was fetched from`; err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("resolveTemplate(dev@main) error = %v, want %q", err, want)
+		}
+	})
 }
 
 // A local template's relative refs may leave its directory: the user keeps it.
@@ -198,9 +234,11 @@ func TestTemplateRegistryOverrideIsARepository(t *testing.T) {
 		"git@github.com:acme/templates.git": "git@github.com:acme/templates.git",
 		"https://git.example.com/t/tpl.git": "https://git.example.com/t/tpl.git",
 		"/srv/git/templates":                "/srv/git/templates",
-		"http://git.example.com/t/tpl.git":  "error: reached over http",
-		"git://git.example.com/t/tpl.git":   "error: reached over git",
-		"acme/templates@v1":                 "error: names a ref",
+		// An absolute path is taken as written: it may hold a space or an @.
+		"/srv/my templates@2024/registry":  "/srv/my templates@2024/registry",
+		"http://git.example.com/t/tpl.git": "error: reached over http",
+		"git://git.example.com/t/tpl.git":  "error: reached over git",
+		"acme/templates@v1":                "error: names a ref",
 	} {
 		t.Setenv(templateRegistryEnv, override)
 		got, err := templateRegistryRepo()
@@ -213,6 +251,16 @@ func TestTemplateRegistryOverrideIsARepository(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("templateRegistryRepo(%q) = %q, %v; want %q", override, got, err, want)
 		}
+	}
+	// And a registry at such a path is cloned and resolved.
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "my templates@2024", "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "dev"), chainHostCopier, nil)
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	p, _ := New(t.TempDir())
+	if path, ref, err := p.resolveTemplate(context.Background(), "dev@main", "stack"); err != nil || ref != "stacks/dev" || !strings.HasSuffix(path, filepath.Join("templates", "stacks", "dev")) {
+		t.Fatalf("resolveTemplate(dev@main) from %q = %q, %q, %v", registry, path, ref, err)
 	}
 }
 

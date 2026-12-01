@@ -27,14 +27,19 @@ const defaultTemplateRegistry = "https://github.com/ang-ee/angee-django.git"
 const templateRegistryEnv = "ANGEE_TEMPLATE_REGISTRY"
 
 // templateRegistryRepo is the clone URL of the template registry: the
-// default, or ANGEE_TEMPLATE_REGISTRY read as --repository reads a repository
-// (parseRepositoryURL), so an `owner/name` is GitHub over https and
-// `git@host:owner/name.git` is ssh. One that carries a credential, names a
-// ref or takes a plaintext transport is refused (templateTransport).
+// default, an absolute local path as written (it may hold a space or an `@`,
+// and carries no credential), or ANGEE_TEMPLATE_REGISTRY read as
+// --repository reads a repository (parseRepositoryURL), so an `owner/name` is
+// GitHub over https and `git@host:owner/name.git` is ssh. One that carries a
+// credential, names a ref or takes a plaintext transport is refused
+// (templateTransport).
 func templateRegistryRepo() (string, error) {
 	override := os.Getenv(templateRegistryEnv)
 	if override == "" {
 		return defaultTemplateRegistry, nil
+	}
+	if filepath.IsAbs(override) {
+		return override, nil
 	}
 	entry, _, shown, err := parseRepositoryURL(override)
 	if err != nil {
@@ -90,6 +95,17 @@ func (source templateSource) repositoryRef() string {
 		ref += "@" + source.Pin
 	}
 	return ref
+}
+
+// confined refuses a template fetched from a repository whose directory,
+// symlinks resolved, is not inside the checkout: a repository may hold a
+// symlink to a directory elsewhere on the machine, which would render that
+// directory into the stack. A local template is not checked.
+func (source templateSource) confined() error {
+	if source.Checkout == "" || pathInside(resolvedPath(source.Checkout), resolvedPath(source.Path)) {
+		return nil
+	}
+	return fmt.Errorf("template %q leaves the repository it was fetched from", source.Ref)
 }
 
 // identity is what tells two templates apart when a chain is walked

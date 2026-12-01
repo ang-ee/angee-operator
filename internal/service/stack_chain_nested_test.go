@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,7 +416,7 @@ func TestRecordedStackTemplateRefResolvesToTheSameTemplate(t *testing.T) {
 			if tc.local != "" {
 				writeChainTemplate(t, local, chainHostCopier, nil)
 			}
-			if got := recordedStackTemplateRef(tc.source, tc.given, stackRoot); got != tc.want {
+			if got := recordedStackTemplateRef(tc.source, tc.given, stackRoot, false); got != tc.want {
 				t.Fatalf("recordedStackTemplateRef(%q) = %q, want %q", tc.given, got, tc.want)
 			}
 		})
@@ -746,5 +747,64 @@ _angee:
 	stackPlatform, _ := New(target)
 	if result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{}); err != nil || result.Changed {
 		t.Fatalf("update = %+v, %v; want up to date", result, err)
+	}
+}
+
+// A name init resolved from where the command ran is recorded as the name
+// when the render itself placed a templates link at the stack root that
+// stays inside the stack and resolves to nothing yet, as the framework's
+// `templates -> workspaces/src/angee/templates` does before `angee dev`
+// cuts the slot: the stack then follows its own slot, as 0.28 did. A link
+// that points outside the stack promises nothing, and the path is recorded.
+func TestStackInitRecordsANameItsOwnPendingTemplatesLinkWillResolve(t *testing.T) {
+	ctx := context.Background()
+	isolateTemplateCache(t)
+	registry := filepath.Join(t.TempDir(), "registry")
+	writeChainTemplate(t, filepath.Join(registry, "templates", "stacks", "other"), chainHostCopier, nil)
+	commitTemplateRepo(t, registry)
+	t.Setenv(templateRegistryEnv, registry)
+	devCopier := "_subdirectory: template\n_templates_suffix: .jinja\n_preserve_symlinks: true\n_angee:\n  kind: stack\n  name: dev\n"
+	devFiles := func(marker string) map[string]string {
+		return map[string]string{"angee.yaml.jinja": "version: 1\nkind: stack\nname: dev\n", "marker.txt": marker + "\n"}
+	}
+	for _, tc := range []struct {
+		name, link string
+		wantName   bool
+	}{
+		{name: "inside the stack", link: "workspaces/src/angee/templates", wantName: true},
+		{name: "outside the stack", link: filepath.Join(t.TempDir(), "missing", "templates")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			framework := filepath.Join(t.TempDir(), "framework")
+			dev := writeChainTemplate(t, filepath.Join(framework, "templates", "stacks", "dev"), devCopier, devFiles("checkout"))
+			if err := os.Symlink(tc.link, filepath.Join(dev, "template", "templates")); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "stack")
+			p, _ := New(framework)
+			if _, err := p.StackInit(ctx, "dev", target, nil, false); err != nil {
+				t.Fatalf("StackInit: %v", err)
+			}
+			want := dev
+			if tc.wantName {
+				want = "stacks/dev"
+			}
+			if stack := loadStackAt(t, target); stack.Template == nil || stack.Template.Active != want {
+				t.Fatalf("template = %+v, want active %s", stack.Template, want)
+			}
+			if !tc.wantName {
+				return
+			}
+			// The slot is cut, holding a newer stacks/dev: the update follows it.
+			writeChainTemplate(t, filepath.Join(target, "workspaces", "src", "angee", "templates", "stacks", "dev"), devCopier, devFiles("slot"))
+			if err := os.Symlink("workspaces/src/angee/templates", filepath.Join(target, "workspaces", "src", "angee", "templates", "stacks", "dev", "template", "templates")); err != nil {
+				t.Fatal(err)
+			}
+			stackPlatform, _ := New(target)
+			result, err := stackPlatform.StackUpdateFromTemplate(ctx, StackUpdateTemplateOptions{DryRun: true})
+			if err != nil || !slices.Contains(result.Changes, "~ files/marker.txt") {
+				t.Fatalf("update from the cut slot = %+v, %v; want marker.txt changed", result, err)
+			}
+		})
 	}
 }
