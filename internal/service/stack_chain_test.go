@@ -51,11 +51,11 @@ func readChainFile(t *testing.T, path string) string {
 }
 
 func applyStackRenderPlan(ctx context.Context, p *Platform, stackTemplatePath, targetPath string, inputs copierx.Inputs) error {
-	plan, _, err := p.buildStackRenderPlan(ctx, stackTemplatePath, targetPath, inputs, nil, "")
+	plan, _, sources, err := p.buildStackRenderPlan(ctx, templateSource{Path: stackTemplatePath, Ref: stackTemplatePath}, targetPath, inputs, nil, "")
 	if err != nil {
 		return err
 	}
-	prepared, err := copierx.PrepareReconcile(ctx, plan, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
+	prepared, err := prepareStackRender(ctx, plan, sources, copierx.ReconcileOptions{Mode: copierx.ReconcileCreate})
 	if err != nil {
 		return err
 	}

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -57,7 +59,78 @@ type repositoryEntry struct {
 var (
 	repositorySchemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 	repositoryNameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	// gitHubOwnerRE and gitHubRepoRE match GitHub owner and repository
+	// names; a repository may start with a dot, as `.github` does.
+	gitHubOwnerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	gitHubRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
+
+// repositoryForm is how a repository is written, which decides how
+// parseRepositoryURL reads it and the transport git reaches it over.
+type repositoryForm int
+
+const (
+	// repositoryGitHub is a GitHub `owner/name`, cloned over https.
+	repositoryGitHub repositoryForm = iota
+	// repositoryURL is a URL with a scheme, cloned as written.
+	repositoryURL
+	// repositorySCP is the scp-like `[user@]host:path`, cloned over ssh.
+	repositorySCP
+	// repositoryPath is an absolute path.
+	repositoryPath
+)
+
+// repositoryFormOf tells how spec is written, trying the forms in the order
+// parseRepositoryURL lists them.
+func repositoryFormOf(spec string) repositoryForm {
+	switch {
+	case repositorySchemeRE.MatchString(spec):
+		return repositoryURL
+	case !strings.HasPrefix(spec, "/") && !strings.Contains(spec, "://") && !manifest.IsRelativeURL(spec):
+		return repositorySCP
+	case strings.HasPrefix(spec, "/"):
+		return repositoryPath
+	default:
+		return repositoryGitHub
+	}
+}
+
+// isGitHubRepository reports whether path is a GitHub `owner/name`, `.git`
+// suffix allowed: the shape parseRepositoryURL reads as a GitHub repository.
+func isGitHubRepository(path string) bool {
+	owner, name, ok := strings.Cut(path, "/")
+	return ok && gitHubOwnerRE.MatchString(owner) && gitHubRepoRE.MatchString(name) && name != "." && name != ".."
+}
+
+// repositoryKey is the repository a clone URL (parseRepositoryURL's Repo)
+// names, whatever its transport or spelling: its host, lowercased and
+// without a user or a port, and its path without surrounding slashes or
+// `.git`. So https://github.com/acme/shop.git, git@github.com:acme/shop.git
+// and ssh://git@github.com:22/acme/shop are one key. A local repository is
+// its path, cleaned, whether written as a path or a file:// URL, so
+// /srv/registry and file:///srv/registry are one key.
+func repositoryKey(repoURL string) string {
+	var host, repoPath string
+	switch repositoryFormOf(repoURL) {
+	case repositoryURL:
+		scheme, rest, _ := strings.Cut(repoURL, "://")
+		host, repoPath, _ = strings.Cut(rest, "/")
+		if strings.EqualFold(scheme, "file") {
+			return filepath.Clean("/" + repoPath)
+		}
+	case repositorySCP:
+		host, repoPath, _ = strings.Cut(repoURL, ":")
+	default:
+		return filepath.Clean(repoURL)
+	}
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	if bare, _, err := net.SplitHostPort(host); err == nil {
+		host = bare
+	}
+	return strings.ToLower(host) + "/" + strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
+}
 
 // parseRepository reads one repository as `<repo>[@<ref>]`. <repo> is, in the
 // order tried:
@@ -81,20 +154,44 @@ var (
 // credentials is refused: a password under any scheme, any user under a
 // scheme other than ssh, where a user name is often a token, and, in any
 // form, a `?` or a `#` and what follows it. No refusal quotes them.
+//
+// The repository is then named for the stack source it becomes; reading it
+// up to its URL is parseRepositoryURL, which template refs share.
 func parseRepository(spec string) (repositoryEntry, error) {
-	var entry repositoryEntry
+	entry, repoPath, shown, err := parseRepositoryURL(spec)
+	if err != nil {
+		return entry, err
+	}
+	entry.Name = strings.TrimSuffix(path.Base(strings.TrimRight(repoPath, "/")), ".git")
+	if !repositoryNameRE.MatchString(entry.Name) {
+		return entry, fmt.Errorf("repository %q: its name %q, the last element of its path without .git, must start with a lowercase letter or a digit and hold only lowercase letters, digits and '-', since it names the stack's source, its slot and its directories", shown, entry.Name)
+	}
+	// The source owns what a remote URL may be.
+	if err := manifest.ValidateSource(entry.Name, manifest.Source{Kind: "git", Repo: entry.Repo}); err != nil {
+		return entry, fmt.Errorf("repository %q: %w", shown, err)
+	}
+	return entry, nil
+}
+
+// parseRepositoryURL reads `<repo>[@<ref>]` as parseRepository does, up to the
+// URL git clones: it returns the entry with its Repo, SSH and Ref, and no
+// Name; the repository's path, after the URL's host; and the repository as a
+// refusal quotes it. It owns the transport a repository is reached over, for
+// a stack's sources and for a template's repository (splitRepositoryTemplateRef)
+// alike.
+func parseRepositoryURL(spec string) (entry repositoryEntry, repoPath, shown string, err error) {
 	if spec == "" {
-		return entry, fmt.Errorf("a repository is empty")
+		return entry, "", "", fmt.Errorf("a repository is empty")
 	}
 	// shown is the repository as a refusal quotes it: without what may be a
 	// credential, a URL's user and what follows a `?` or a `#`.
-	shown := spec
+	shown = spec
 	if cut := strings.IndexAny(shown, "?#"); cut >= 0 {
 		shown = shown[:cut] + "…"
 	}
-	var prefix, repoPath string
-	switch {
-	case repositorySchemeRE.MatchString(spec):
+	var prefix string
+	switch repositoryFormOf(spec) {
+	case repositoryURL:
 		scheme, rest, _ := strings.Cut(spec, "://")
 		scheme = strings.ToLower(scheme)
 		authority, pathPart, _ := strings.Cut(rest, "/")
@@ -114,20 +211,20 @@ func parseRepository(spec string) (repositoryEntry, error) {
 		shown = masked
 		switch {
 		case strings.Contains(user, ":"):
-			return entry, fmt.Errorf("repository %q carries a password in its URL, which would be written to angee.yaml and to the answers file; give the URL without it, and the credential through the source's auth (sources.<name>.auth)", shown)
+			return entry, "", "", fmt.Errorf("repository %q carries a password in its URL, which would be written to angee.yaml and to the answers file; give the URL without it, and the credential through the source's auth (sources.<name>.auth)", shown)
 		case user != "" && !manifest.IsSSHScheme(scheme):
-			return entry, fmt.Errorf("repository %q carries a user in its URL, which over %s is often a token, and would be written to angee.yaml and to the answers file; give the URL without it", shown, scheme)
+			return entry, "", "", fmt.Errorf("repository %q carries a user in its URL, which over %s is often a token, and would be written to angee.yaml and to the answers file; give the URL without it", shown, scheme)
 		}
 		// An ssh URL's user, which is no credential, is quoted as given.
 		if user != "" {
 			shown = strings.Replace(shown, "://***@", "://"+user+"@", 1)
 		}
 		if pathPart == "" {
-			return entry, fmt.Errorf("repository %q has no path after its host", shown)
+			return entry, "", "", fmt.Errorf("repository %q has no path after its host", shown)
 		}
 		prefix, repoPath = scheme+"://"+authority, "/"+pathPart
 		entry.SSH = manifest.IsSSHScheme(scheme)
-	case !strings.HasPrefix(spec, "/") && !strings.Contains(spec, "://") && !manifest.IsRelativeURL(spec):
+	case repositorySCP:
 		host, rest, _ := strings.Cut(spec, ":")
 		prefix, repoPath = host+":", rest
 		entry.SSH = true
@@ -137,39 +234,30 @@ func parseRepository(spec string) (repositoryEntry, error) {
 	// A URL's query or fragment is where a token is sometimes passed, and
 	// git reads neither in the other forms.
 	if strings.ContainsAny(spec, "?#") {
-		return entry, fmt.Errorf("repository %q holds a '?' or a '#': what follows one is no part of a repository, would be written to angee.yaml and to the answers file, and in a URL is often a token; give it without", shown)
+		return entry, "", "", fmt.Errorf("repository %q holds a '?' or a '#': what follows one is no part of a repository, would be written to angee.yaml and to the answers file, and in a URL is often a token; give it without", shown)
 	}
 	if strings.ContainsFunc(spec, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return entry, fmt.Errorf("repository %q contains a space or a control character", shown)
+		return entry, "", "", fmt.Errorf("repository %q contains a space or a control character", shown)
 	}
 	// git would read it as an option, or refuse it as a strange host name.
 	if strings.HasPrefix(spec, "-") {
-		return entry, fmt.Errorf("repository %q starts with '-'", shown)
+		return entry, "", "", fmt.Errorf("repository %q starts with '-'", shown)
 	}
 	repoPath, ref, pinned := strings.Cut(repoPath, "@")
 	if pinned {
 		if err := checkRepositoryRef(ref); err != nil {
-			return entry, fmt.Errorf("repository %q: ref %q %w", shown, ref, err)
+			return entry, "", "", fmt.Errorf("repository %q: ref %q %w", shown, ref, err)
 		}
 		entry.Ref = ref
 	}
 	if prefix == "" && !strings.HasPrefix(repoPath, "/") {
-		owner, name, ok := strings.Cut(repoPath, "/")
-		if !ok || !gitHubOwnerRE.MatchString(owner) || !gitHubRepoRE.MatchString(name) || name == "." || name == ".." {
-			return entry, fmt.Errorf("%q is not a repository: give a URL (https://host/owner/name.git), an ssh remote (git@host:owner/name.git), an absolute path, or a GitHub owner/name, each optionally followed by @<ref>", shown)
+		if !isGitHubRepository(repoPath) {
+			return entry, "", "", fmt.Errorf("%q is not a repository: give a URL (https://host/owner/name.git), an ssh remote (git@host:owner/name.git), an absolute path, or a GitHub owner/name, each optionally followed by @<ref>", shown)
 		}
-		prefix, repoPath = "https://github.com/", owner+"/"+strings.TrimSuffix(name, ".git")+".git"
+		prefix, repoPath = "https://github.com/", strings.TrimSuffix(repoPath, ".git")+".git"
 	}
 	entry.Repo = prefix + repoPath
-	entry.Name = strings.TrimSuffix(path.Base(strings.TrimRight(repoPath, "/")), ".git")
-	if !repositoryNameRE.MatchString(entry.Name) {
-		return entry, fmt.Errorf("repository %q: its name %q, the last element of its path without .git, must start with a lowercase letter or a digit and hold only lowercase letters, digits and '-', since it names the stack's source, its slot and its directories", shown, entry.Name)
-	}
-	// The source owns what a remote URL may be.
-	if err := manifest.ValidateSource(entry.Name, manifest.Source{Kind: "git", Repo: entry.Repo}); err != nil {
-		return entry, fmt.Errorf("repository %q: %w", shown, err)
-	}
-	return entry, nil
+	return entry, repoPath, shown, nil
 }
 
 // checkRepositoryRef refuses a ref git would not take as a branch or tag
@@ -330,9 +418,11 @@ func encodeRepositoryList(entries []repositoryEntry) string {
 //
 // A list given to a template that declares no such input is refused, rather
 // than rendered into nothing; an empty one, which asks for nothing, is left
-// as it is. With recorded, values are the answers an earlier render
-// recorded, and a list the template no longer declares is left as it is, as
-// any other answer it no longer asks for.
+// as it is. A chain entry's inputs are given to the template it chains, so
+// its lists are read the same way. With recorded, values were not given to
+// this template: the answers an earlier render recorded, or the inputs a
+// chained template inherits, and a list the template does not declare is
+// left as it is, as any other answer it does not ask for.
 func canonicalizeRepositoryInputs(templateRef, templatePath string, values map[string]string, recorded bool) error {
 	var declared map[string]bool
 	listed := map[string]string{}

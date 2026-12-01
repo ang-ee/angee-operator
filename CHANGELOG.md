@@ -6,6 +6,130 @@ latest tag.
 
 ## Unreleased
 
+## v0.29.0 — 2026-12-01
+
+### Security
+
+- **gorilla/websocket at its mask-key fix.** The operator's websockets (the
+  GraphQL subscription transport and service log streaming) are built on
+  `github.com/gorilla/websocket` at
+  `v1.5.4-0.20240701034025-d67f41855da4`, the commit that fixes
+  GO-2026-6278 (a weak random source for the websocket mask key), which
+  govulncheck reports as reachable in v1.5.3. No release has been tagged
+  since v1.5.3.
+
+### Added
+
+- **A chained stack template's own chain is expanded.** A stack template
+  in another's `_angee.chain` renders its own chain first, as the template
+  `angee init` names does, to any depth: a product template that chains
+  the framework's `stacks/dev` now renders `stacks/dev`'s `projects/web`
+  host too (`manage.py`, `settings.yaml`, `pyproject.toml`, `web/`), where
+  it rendered `stacks/dev`'s files alone. At every level a chained template
+  inherits the chaining template's inputs, its entry's `inputs` override
+  them, its own defaults fill the rest, its relative refs resolve against
+  its own directory, and `chain_root` and `root` place it below the
+  directory the chaining template renders into. A chain that reaches a
+  template it is already inside (one directory, symlinks resolved, or one
+  repository path in any spelling, transport or ref), or is deeper than 8
+  templates, is refused, naming the chain once. When several layers render
+  one `angee.yaml`, the last to render it owns it. See *Chained stack
+  templates* in the templates guide, with a product stack template example.
+- **A template in any repository, cloned over its own transport.** A
+  `<repo>//<path>[@<ref>]` template ref takes `<repo>` as `--repository`
+  does, which now owns the URL and transport of both: a GitHub
+  `owner/name` over https as before, `git@github.com:owner/name.git` over
+  ssh, so a private repository reached with your ssh key and no https
+  credentials works (`angee init -t git@github.com:acme/shop.git//templates/stacks/dev`),
+  and an https, ssh or local (`file://`) URL as written. The scp-like form
+  must name its user, since `gh:owner/name` is Copier's shorthand, which
+  stays refused with the accepted forms. A repository pinned before the
+  `//` is refused.
+
+### Changed
+
+- **A stack records the template it was made from, by a ref that finds it
+  again.** `angee init` and `angee stack init` write `template.active` and
+  `template.answers_file` themselves, over what the template renders: the
+  outermost template's `_answers_file`, and a ref that resolves from the
+  stack's root to the template init rendered. A repository ref or GitHub
+  URL is recorded as given, pin included; a registry name with its kind and
+  pin (`dev@v0.3.0` is `stacks/dev@v0.3.0`), or by its repository ref when
+  a local template would answer the unpinned name from the stack's root; a
+  local template by its name only when the name resolves from the stack's
+  root to the same directory (through its `templates` link, say), and
+  otherwise by its absolute path; an absolute path as given. A ref that
+  does not resolve back, from the stack's root, to the template init
+  rendered is replaced by that template's absolute path. `stack update
+  --template` re-renders exactly that, its chain with it, from the
+  outermost template's answers, keeps recording it, and reports
+  `~ template` when it changes. So a stack made from
+  `ang-ee/angee-django//templates/stacks/dev@v0.3.0` re-renders `v0.3.0`,
+  not the registry's current `stacks/dev`, and one made from a product
+  template re-renders the product template. Move a stack to another ref by
+  editing `template.active` and running `stack update --template`.
+  - A framework stack made with `-t dev` from inside a framework checkout
+    still records `stacks/dev`, and follows its own src slot once
+    `angee dev` cuts it, as before: the render placed its `templates` link,
+    which points inside the stack and resolves to nothing yet. A name found
+    where the command ran, with no such link, is recorded as its absolute
+    path. One made from the registry still records `stacks/dev`. An
+    instance stack (`stacks/local`), which rendered its own `_src_path`,
+    keeps recording a path that its updates find.
+  - **Upgrade:** existing stacks keep the template their manifest records
+    (or, with none, their answers file's `_src_path`); the first `stack
+    update --template` writes both fields where the manifest left one out,
+    and reports `~ template`.
+- **An input the stack template does not declare is refused.** An
+  `--input`, an `--answers` value or an API input that the template the
+  command names declares no input of is refused at `init`, `stack init`
+  and `stack update --template`, naming the template that would have to
+  declare it. Only that template's answers are replayed, so such a value
+  reached the templates it chains at init and was dropped by the next
+  update (a stack could flip from `runtime_mode: docker` to `process`). A
+  product template declares the inputs it leaves open, or sets them in a
+  chain entry. An empty `repositories` or `extra_sources` list is still
+  taken by a template that declares none.
+- **A chain entry's repository list is read as `--repository` reads one.**
+  A `repositories` or `extra_sources` value a chain entry sets is checked
+  and put into the canonical `{name, ref, repo, ssh}` form, and so is a
+  chained template's own default list, so a product writes
+  `'["git@github.com:acme/shop.git"]'` or `'["acme/shop@v2"]'`. An entry
+  that sets one for a template that declares no such input is refused; a
+  list a chained template inherits without declaring it is passed on.
+- **A template fetched from a repository is confined to it.** Its chain's
+  relative refs may not leave its checkout, directly or through a symlink,
+  and it may chain no local template by absolute path or `file://`
+  repository, nor by a name that climbs out of the template search paths
+  (`stacks/../../x`, a `..` element, which no template name may hold); the
+  refusal names the chain. Every template fetched from a
+  repository, whatever ref names it (a `<repo>//<path>`, a registry name, a
+  GitHub URL, at the top or in a chain), must lie inside its checkout,
+  symlinks resolved, so a template path that is a symlink out of the
+  repository is refused. One init or update fetches each repository and
+  ref once, so a server cannot answer a later fetch of the same chain with
+  other content, and every such template is checked again just before the
+  render. Local templates keep their `..` refs.
+
+### Fixed
+
+- **No template ref writes a credential into `angee.yaml`.** A GitHub URL
+  with a user or password, or a query other than `?ref=`, an https
+  `<repo>//` URL with userinfo, and an `ANGEE_TEMPLATE_REGISTRY` that
+  carries one, are refused before anything is cloned or recorded, through
+  the repository grammar, without quoting the credential. Template
+  repositories over plaintext `http://` or `git://` are refused too.
+- **`ANGEE_TEMPLATE_REGISTRY` takes any repository.** It is read as
+  `--repository` reads one, so `git@github.com:acme/templates.git` is
+  cloned over ssh; it used to become
+  `https://github.com/git@github.com:acme/templates.git.git`. An absolute
+  local path is taken as written, a space or an `@` included.
+- **An empty imported secret is refused.** An `import: env:<NAME>` whose
+  variable is set but empty, as pressing Enter at a `read -rs` prompt
+  leaves it, was stored as the secret for good. It now fails as an unset
+  one does, naming the variable, and stores nothing. A secret a stack
+  already stored empty is kept: set it with `angee secret set <name>`.
+
 ## v0.28.0 — 2026-11-18
 
 ### Security

@@ -133,18 +133,48 @@ func TestSplitTemplateRefPin(t *testing.T) {
 	}
 }
 
-func TestSplitOwnerRepoTemplateRef(t *testing.T) {
-	owner, repo, subpath, ok := splitOwnerRepoTemplateRef("acme/tpl//templates/stacks/dev")
-	if !ok || owner != "acme" || repo != "tpl" || subpath != "templates/stacks/dev" {
-		t.Fatalf("splitOwnerRepoTemplateRef = (%q,%q,%q,%v)", owner, repo, subpath, ok)
+// The repository of a `<repo>//<path>` template ref is read as --repository
+// reads one, so its URL, and with it the transport, is the one a source of
+// that spelling would be cloned from: a GitHub owner/name over https, an ssh
+// remote over ssh, a URL with a scheme as written.
+func TestSplitRepositoryTemplateRef(t *testing.T) {
+	for _, tc := range []struct{ ref, repoURL, subpath string }{
+		{"acme/tpl//templates/stacks/dev", "https://github.com/acme/tpl.git", "templates/stacks/dev"},
+		// An org-wide `.github` repository is a common home for templates.
+		{"acme/.github//templates/stacks/dev", "https://github.com/acme/.github.git", "templates/stacks/dev"},
+		{"acme/tpl.git//templates/stacks/dev/", "https://github.com/acme/tpl.git", "templates/stacks/dev"},
+		{"git@github.com:acme/tpl.git//templates/stacks/dev", "git@github.com:acme/tpl.git", "templates/stacks/dev"},
+		{"git@github-deploy:acme/tpl.git//templates/stacks/dev", "git@github-deploy:acme/tpl.git", "templates/stacks/dev"},
+		{"ssh://git@github.com/acme/tpl.git//templates/stacks/dev", "ssh://git@github.com/acme/tpl.git", "templates/stacks/dev"},
+		{"https://gitlab.example.com/group/tpl.git//stacks/dev", "https://gitlab.example.com/group/tpl.git", "stacks/dev"},
+		{"file:///srv/git/tpl.git//stacks/dev", "file:///srv/git/tpl.git", "stacks/dev"},
+	} {
+		repoURL, subpath, ok, err := splitRepositoryTemplateRef(tc.ref)
+		if err != nil || !ok || repoURL != tc.repoURL || subpath != tc.subpath {
+			t.Fatalf("splitRepositoryTemplateRef(%q) = (%q, %q, %v, %v), want (%q, %q, true, nil)", tc.ref, repoURL, subpath, ok, err, tc.repoURL, tc.subpath)
+		}
 	}
-	// An org-wide `.github` repository is a common home for templates.
-	if _, repo, _, ok := splitOwnerRepoTemplateRef("acme/.github//templates/stacks/dev"); !ok || repo != ".github" {
-		t.Fatalf("splitOwnerRepoTemplateRef(acme/.github//...) = (%q, %v), want (.github, true)", repo, ok)
+	// Other forms are left to the other resolvers: a name, a path, a GitHub
+	// web URL, and Copier's gh: shorthand, which reads as an scp-like remote
+	// without a user and gets the error that lists the accepted forms.
+	for _, ref := range []string{
+		"stacks/dev", "dev", "acme/tpl", "//x", "a/b/c//", "a/b/c//x", "/abs/acme//x",
+		"gh:acme/tpl//templates/stacks/dev", "../tpl//x", "acme/..//x",
+		"https://github.com/acme/tpl/tree/main/templates/stacks/dev",
+	} {
+		if _, _, ok, err := splitRepositoryTemplateRef(ref); ok || err != nil {
+			t.Fatalf("splitRepositoryTemplateRef(%q) = (ok %v, err %v), want no match", ref, ok, err)
+		}
 	}
-	for _, ref := range []string{"stacks/dev", "dev", "acme/tpl", "//x", "a/b/c//", "gh:acme/tpl//templates/stacks/dev", "../tpl//x", "acme/..//x"} {
-		if _, _, _, ok := splitOwnerRepoTemplateRef(ref); ok {
-			t.Fatalf("splitOwnerRepoTemplateRef(%q) unexpectedly matched", ref)
+	// A ref of the form whose repository --repository refuses is refused,
+	// without quoting the credential.
+	for ref, want := range map[string]string{
+		"https://angee:hunter22@github.com/acme/tpl.git//stacks/dev": "carries a password",
+		"git@github.com:acme/tpl.git@v1//templates/stacks/dev":       "pin the template after its path",
+	} {
+		_, _, ok, err := splitRepositoryTemplateRef(ref)
+		if !ok || err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter22") {
+			t.Fatalf("splitRepositoryTemplateRef(%q) = (ok %v, err %v), want a refusal containing %q", ref, ok, err, want)
 		}
 	}
 }
@@ -163,6 +193,8 @@ func TestResolveTemplateKindMismatchNamesAcceptedForms(t *testing.T) {
 		"workspaces/dev-pr",                            // another kind's name
 		"workspaces/dev-pr@main",                       // pinned: checked by the registry resolver
 		"./templates/stacks/dev",                       // a relative path is not a ref
+		"stacks/../../elsewhere/dev",                   // nor a name that climbs out of the search paths
+		"stacks/../stacks/dev@main",                    // pinned: checked by the registry resolver
 		"gh:ang-ee/angee-django//templates/stacks/dev", // the guess from #54
 	} {
 		_, _, err := platform.resolveTemplate(context.Background(), ref, "stack")

@@ -69,6 +69,31 @@ func TestResolveDeclarationsGeneratesAndImports(t *testing.T) {
 	}
 }
 
+// An import whose variable is set but empty, as pressing Enter at a `read -rs`
+// prompt leaves it, is refused like an unset one, naming the variable, and
+// nothing is persisted: the next resolution imports again.
+func TestResolveDeclarationsRefusesAnEmptyImport(t *testing.T) {
+	backend := NewEnvFileBackend(filepath.Join(t.TempDir(), ".env"))
+	ctx := t.Context()
+	declarations := map[string]manifest.Secret{"db-password": {Required: true, Import: "env:PG_PASSWORD"}}
+	for name, lookup := range map[string]EnvLookup{
+		"empty": func(string) (string, bool) { return "", true },
+		"unset": func(string) (string, bool) { return "", false },
+	} {
+		_, err := ResolveDeclarations(ctx, backend, declarations, lookup)
+		if err == nil || !strings.Contains(err.Error(), `import secret "db-password": environment variable "PG_PASSWORD" is `) {
+			t.Fatalf("%s variable: error = %v, want a refusal naming PG_PASSWORD", name, err)
+		}
+		if _, ok, getErr := backend.Get(ctx, "db-password"); getErr != nil || ok {
+			t.Fatalf("%s variable: db-password persisted = %t, error %v; want nothing stored", name, ok, getErr)
+		}
+	}
+	resolved, err := ResolveDeclarations(ctx, backend, declarations, func(string) (string, bool) { return "s3cret", true })
+	if err != nil || resolved["db-password"] != "s3cret" {
+		t.Fatalf("set variable: resolved %q, error %v", resolved["db-password"], err)
+	}
+}
+
 func TestReadDeclarationsReturnsStoredValuesAndNeverGenerates(t *testing.T) {
 	backend := NewEnvFileBackend(filepath.Join(t.TempDir(), ".env"))
 	ctx := t.Context()
