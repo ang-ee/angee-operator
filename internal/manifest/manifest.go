@@ -682,6 +682,10 @@ type Service struct {
 	// StopGracePeriod bounds graceful shutdown before the runtime force-stops
 	// the service. It uses Go duration syntax (for example, "30s").
 	StopGracePeriod string `yaml:"stop_grace_period,omitempty" json:"stop_grace_period,omitempty" jsonschema:"default=10s"`
+	// StopParentOnly directs the local supervisor's initial signal to the
+	// service process alone. The supervisor kills the group at the deadline
+	// only if that process is still alive.
+	StopParentOnly bool `yaml:"stop_parent_only,omitempty" json:"stop_parent_only,omitempty"`
 	// Restart is the restart policy the runtime applies when the service
 	// exits: on_failure (the default) after a non-zero exit, always after any
 	// exit, no never. A stop the runtime was asked for (stack down, service

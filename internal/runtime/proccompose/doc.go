@@ -57,8 +57,9 @@ type LogRotation struct {
 }
 
 type Shutdown struct {
-	TimeoutSeconds int `yaml:"timeout_seconds,omitempty" json:"shutDownTimeout,omitempty"`
-	Signal         int `yaml:"signal,omitempty" json:"signal,omitempty"`
+	TimeoutSeconds int  `yaml:"timeout_seconds,omitempty" json:"shutDownTimeout,omitempty"`
+	Signal         int  `yaml:"signal,omitempty" json:"signal,omitempty"`
+	ParentOnly     bool `yaml:"parent_only,omitempty" json:"parentOnly,omitempty"`
 }
 
 type Probe struct {

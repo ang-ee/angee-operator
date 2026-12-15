@@ -423,11 +423,53 @@ func (b Backend) Down(ctx context.Context, target runtime.Target) error {
 }
 
 func (b Backend) Start(ctx context.Context, target runtime.Target) error {
-	args := b.baseArgs(target.Root, target.EnvFile)
-	args = append(args, "start")
-	args = append(args, target.Services...)
-	_, err := b.run(ctx, target.Root, target.EnvFile, args...)
-	return err
+	plan, err := b.PlanStart(ctx, target)
+	if err != nil {
+		return err
+	}
+	return plan.Run(ctx, target.Services)
+}
+
+// PlanStart includes stopped containers in the state read. A running replica
+// keeps the service out of compose up, which could otherwise replace it.
+func (b Backend) PlanStart(ctx context.Context, target runtime.Target) (runtime.StartPlan, error) {
+	if len(target.Configuration) == 0 {
+		return nil, fmt.Errorf("start requires the prepared Compose configuration")
+	}
+	statuses, err := b.Status(ctx, runtime.StatusRequest{
+		Root: target.Root, EnvFile: target.EnvFile, Configuration: target.Configuration, All: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	states := make(map[string][]string)
+	for _, status := range statuses {
+		states[status.Name] = append(states[status.Name], status.State)
+	}
+	plan := make(runtime.StartPlan)
+	for _, name := range target.Services {
+		if len(states[name]) == 0 {
+			return nil, fmt.Errorf("cannot start service %s: no container found", name)
+		}
+		running := false
+		for _, state := range states[name] {
+			switch strings.ToLower(strings.TrimSpace(state)) {
+			case "running", "restarting":
+				running = true
+			case "exited", "stopped", "created":
+			default:
+				return nil, fmt.Errorf("cannot start service %s in state %q", name, state)
+			}
+		}
+		if !running {
+			plan[name] = func(ctx context.Context) error {
+				one := target
+				one.Services = []string{name}
+				return b.apply(ctx, one, false)
+			}
+		}
+	}
+	return plan, nil
 }
 
 func (b Backend) Stop(ctx context.Context, target runtime.Target) error {
@@ -765,11 +807,19 @@ func configurationWithLoggingDisabled(configuration []byte, service string) ([]b
 }
 
 func (b Backend) Apply(ctx context.Context, target runtime.Target) error {
+	return b.apply(ctx, target, true)
+}
+
+func (b Backend) apply(ctx context.Context, target runtime.Target, forceRecreate bool) error {
 	args := b.baseArgs(target.Root, target.EnvFile)
 	if len(target.Configuration) != 0 {
 		args = configurationArgs(target.EnvFile)
 	}
-	args = append(args, "up", "-d", "--force-recreate", "--no-deps")
+	args = append(args, "up", "-d")
+	if forceRecreate {
+		args = append(args, "--force-recreate")
+	}
+	args = append(args, "--no-deps")
 	args = append(args, target.Services...)
 	if len(target.Configuration) != 0 {
 		runner, ok := b.inputRunner()

@@ -334,6 +334,15 @@ func (p *RemoteClient) ServiceUp(ctx context.Context, names []string) error {
 }
 
 func (p *RemoteClient) ServiceStart(ctx context.Context, names []string) error {
+	if len(names) > 1 {
+		err := p.doJSON(ctx, http.MethodPost, "/services/start", nil, api.StackRuntimeRequest{Services: names}, nil)
+		var remote *RemoteError
+		if !errors.As(err, &remote) || remote.Status != http.StatusMethodNotAllowed {
+			return err
+		}
+		// Older operators match only PATCH /services/{name} here. Their
+		// mux rejected the batch before starting any service.
+	}
 	return p.serviceAction(ctx, names, "start")
 }
 

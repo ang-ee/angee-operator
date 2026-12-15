@@ -390,6 +390,60 @@ func TestCompileContainerReadinessProbes(t *testing.T) {
 	}
 }
 
+func TestCompileStopParentOnly(t *testing.T) {
+	root := t.TempDir()
+	const input = `version: 1
+kind: stack
+name: graceful
+services:
+  worker:
+    runtime: local
+    command: [worker, two words, "it's", ""]
+    stop_grace_period: 60s
+    stop_parent_only: true
+  other: {runtime: local, command: [other]}
+  web: {runtime: container, image: web, command: [web], stop_parent_only: true}
+jobs:
+  build: {runtime: local, command: [build]}
+`
+	render := func(contents string) *CompiledStack {
+		t.Helper()
+		if err := os.WriteFile(manifest.Path(root), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stack, err := manifest.LoadFile(manifest.Path(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled, err := Compile(stack, root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled
+	}
+	compiled := render(input)
+	processes := compiled.ProcessCompose.Processes
+	if got := processes["worker"].Command; got != `exec worker 'two words' 'it'\''s' ''` {
+		t.Fatalf("worker command = %q", got)
+	}
+	data, err := proccompose.Marshal(compiled.ProcessCompose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("timeout_seconds: 60")) || bytes.Count(data, []byte("parent_only: true")) != 1 ||
+		processes["other"].Command != "other" || processes["build"].Command != "build" {
+		t.Fatalf("only the worker should exec and signal its parent only:\n%s", data)
+	}
+	with, err := compose.Marshal(compiled.Compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := compose.Marshal(render(strings.ReplaceAll(input, "stop_parent_only: true", "stop_parent_only: false")).Compose)
+	if err != nil || !bytes.Equal(with, without) {
+		t.Fatalf("parent-only changed Compose output: %s vs %s, %v", with, without, err)
+	}
+}
+
 func TestCompileServiceStopGracePeriod(t *testing.T) {
 	for _, runtimeType := range []manifest.Runtime{manifest.RuntimeContainer, manifest.RuntimeLocal} {
 		t.Run(string(runtimeType), func(t *testing.T) {

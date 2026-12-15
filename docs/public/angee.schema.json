@@ -438,6 +438,9 @@
           "type": "string",
           "default": "10s"
         },
+        "stop_parent_only": {
+          "type": "boolean"
+        },
         "restart": {
           "type": "string",
           "enum": [

@@ -208,6 +208,7 @@ func NewServer(config Config) (*Server, error) {
 	mux.Handle("POST /services/{name}/template/update", s.auth(http.HandlerFunc(s.serviceUpdateFromTemplate)))
 	mux.Handle("GET /services/{name}/template-inputs", s.auth(http.HandlerFunc(s.serviceTemplateInputs)))
 	mux.Handle("POST /services/{name}/up", s.auth(http.HandlerFunc(s.serviceUp)))
+	mux.Handle("POST /services/start", s.auth(http.HandlerFunc(s.servicesStart)))
 	mux.Handle("POST /services/{name}/start", s.auth(http.HandlerFunc(s.serviceStart)))
 	mux.Handle("POST /services/{name}/stop", s.auth(http.HandlerFunc(s.serviceStop)))
 	mux.Handle("POST /services/{name}/restart", s.auth(http.HandlerFunc(s.serviceRestart)))
@@ -820,6 +821,23 @@ func (s *Server) serviceUp(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serviceStart(w http.ResponseWriter, r *http.Request) {
 	s.serviceAction(w, r, "start")
+}
+
+func (s *Server) servicesStart(w http.ResponseWriter, r *http.Request) {
+	req, err := decode[api.StackRuntimeRequest](r)
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+	if len(req.Services) == 0 {
+		writeBadRequest(w, errors.New("at least one service name is required"))
+		return
+	}
+	if err := s.platform.ServiceStart(r.Context(), req.Services); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "start"})
 }
 
 func (s *Server) serviceStop(w http.ResponseWriter, r *http.Request) {

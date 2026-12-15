@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,6 +172,44 @@ func TestReadyProbeValidation(t *testing.T) {
 				t.Fatalf("Validate() error = %q, want service name and %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestStopParentOnlyRoundTrip(t *testing.T) {
+	path := Path(t.TempDir())
+	const input = `version: 1
+kind: stack
+name: graceful
+services:
+  worker: {runtime: local, command: [worker], stop_parent_only: true}
+  web: {runtime: container, image: web, stop_parent_only: true}
+  other: {runtime: local, command: [other], stop_parent_only: false}
+`
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stack, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveFile(path, stack); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, service := range saved.Services {
+		data, err := json.Marshal(service)
+		if err != nil || bytes.Contains(data, []byte(`"stop_parent_only":true`)) != (name != "other") || bytes.Contains(data, []byte(`"stop_parent_only":false`)) {
+			t.Errorf("%s after round trip = %s, %v", name, data, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(input, "true", "invalid", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(path); err == nil {
+		t.Fatal("accepted a non-boolean stop_parent_only")
 	}
 }
 

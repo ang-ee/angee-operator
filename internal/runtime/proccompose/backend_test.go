@@ -673,6 +673,12 @@ func (p *fakeProject) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"alive"}`)
 	case route == "GET /project/state":
 		_ = json.NewEncoder(w).Encode(map[string]any{"fileNames": p.fileNames})
+	case route == "GET /processes":
+		states := make([]processListEntry, 0, len(p.processes))
+		for _, process := range p.processes {
+			states = append(states, process.state)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": states})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/process/info/"):
 		process, ok := p.processes[strings.TrimPrefix(r.URL.Path, "/process/info/")]
 		if !ok {
@@ -1170,7 +1176,8 @@ func TestClientCommandsRunWithTheStackEnvFile(t *testing.T) {
 	} {
 		runner := &envRunner{envs: map[string][][]string{}}
 		backend := Backend{Runner: runner}
-		if err := backend.Down(t.Context(), runtime.Target{Root: dir, EnvFile: envFile, ControlPort: 28100}); err != nil {
+		controlPort := newFakeProject(dir, nil).serve(t)
+		if err := backend.Down(t.Context(), runtime.Target{Root: dir, EnvFile: envFile, ControlPort: controlPort}); err != nil {
 			t.Fatalf("Down() error = %v", err)
 		}
 		if _, err := backend.Status(t.Context(), runtime.StatusRequest{Root: dir, EnvFile: envFile, ControlPort: 28100}); err != nil {
@@ -1290,11 +1297,12 @@ func TestBackendLogsDuringReplacementAsksForRetry(t *testing.T) {
 func TestBackendDownUsesControlPort(t *testing.T) {
 	runner := &recordingRunner{}
 	backend := Backend{Runner: runner}
-	err := backend.Down(context.Background(), runtime.Target{Root: "/stack", ControlPort: 10003})
+	port := newFakeProject("/stack", nil).serve(t)
+	err := backend.Down(context.Background(), runtime.Target{Root: "/stack", ControlPort: port})
 	if err != nil {
 		t.Fatalf("Down() error = %v", err)
 	}
-	want := []string{"--address", "127.0.0.1", "--port", "10003", "down"}
+	want := []string{"--address", "127.0.0.1", "--port", strconv.Itoa(port), "down"}
 	if runner.name != "process-compose" || !reflect.DeepEqual(runner.args, want) {
 		t.Fatalf("command = %s %v, want process-compose %v", runner.name, runner.args, want)
 	}
@@ -1502,14 +1510,14 @@ func TestUpdateProcessPreservesNativeShutdownFields(t *testing.T) {
 	defer server.Close()
 	_, portText, _ := net.SplitHostPort(server.Listener.Addr().String())
 	port, _ := strconv.Atoi(portText)
-	changed, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", map[string]any{
+	result, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", nil, map[string]any{
 		"command": "new", "shutDownParams": &Shutdown{TimeoutSeconds: 30, Signal: 15},
 	})
-	if err != nil || !changed {
-		t.Fatalf("updateProcess() = %v, %v", changed, err)
+	if err != nil || result != updatePosted {
+		t.Fatalf("updateProcess() = %v, %v", result, err)
 	}
 	shutdown := posted["shutDownParams"].(map[string]any)
-	if shutdown["shutDownCommand"] != "cleanup" || shutdown["signal"] != float64(2) || shutdown["parentOnly"] != true || shutdown["shutDownTimeout"] != float64(30) {
+	if _, present := shutdown["parentOnly"]; present || shutdown["shutDownCommand"] != "cleanup" || shutdown["signal"] != float64(2) || shutdown["shutDownTimeout"] != float64(30) {
 		t.Fatalf("posted shutdown = %#v", shutdown)
 	}
 }
@@ -1531,7 +1539,7 @@ func TestUpdateProcessRefusesUnboundedRunningLegacyProcess(t *testing.T) {
 	defer server.Close()
 	_, portText, _ := net.SplitHostPort(server.Listener.Addr().String())
 	port, _ := strconv.Atoi(portText)
-	_, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", map[string]any{
+	_, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", nil, map[string]any{
 		"command": "new", "shutDownParams": &Shutdown{TimeoutSeconds: 30, Signal: 15},
 	})
 	if err == nil || !strings.Contains(err.Error(), "active without a shutdown timeout") {
@@ -1599,10 +1607,11 @@ func postRestartPolicy(t *testing.T, info string, availability *Availability) (b
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", map[string]any{"command": "run", "restartPolicy": policy})
+	result, err := (Backend{}).updateProcess(t.Context(), runtime.Target{ControlPort: port}, "worker", nil, map[string]any{"command": "run", "restartPolicy": policy})
 	if err != nil {
 		t.Fatalf("updateProcess(%s, %+v) error = %v", info, availability, err)
 	}
+	changed := result == updatePosted
 	if changed != (posted != nil) {
 		t.Fatalf("updateProcess(%s, %+v) = %v, but posted %#v", info, availability, changed, posted)
 	}

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,8 +14,39 @@ import (
 	"testing"
 
 	"github.com/ang-ee/angee-operator/api"
+	"github.com/ang-ee/angee-operator/internal/platformclient"
 	"github.com/ang-ee/angee-operator/internal/service"
 )
+
+type startRecorder struct {
+	service.API
+	calls [][]string
+}
+
+func (p *startRecorder) ServiceStart(_ context.Context, names []string) error {
+	p.calls = append(p.calls, names)
+	return nil
+}
+
+func TestRemoteServiceStartPreflightsAsOneRequest(t *testing.T) {
+	s, err := NewServer(Config{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	recorder := &startRecorder{}
+	s.platform = recorder
+	server := httptest.NewServer(s.server.Handler)
+	defer server.Close()
+	client := platformclient.New(server.URL)
+	names := []string{"db", "worker"}
+	if err := client.ServiceStart(t.Context(), names); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(recorder.calls, [][]string{names}) {
+		t.Fatalf("ServiceStart calls = %v, want one batch in order", recorder.calls)
+	}
+}
 
 // TestRESTParityEndpointsRequireBearerToken proves every REST endpoint
 // added for GraphQL parity is auth()-wrapped. Each entry hits a configured
@@ -37,6 +69,7 @@ name: test
 		body   string
 	}{
 		{http.MethodGet, "/gitops/topology", ""},
+		{http.MethodPost, "/services/start", `{"services":["db","worker"]}`},
 		{http.MethodGet, "/sources/x/diff", ""},
 		{http.MethodPost, "/workspaces/preflight", `{"template":"workspaces/dev-pr"}`},
 		{http.MethodPost, "/workspaces/x/sources/y/fetch", ""},
