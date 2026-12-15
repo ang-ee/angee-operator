@@ -6,6 +6,35 @@ latest tag.
 
 ## Unreleased
 
+### Added
+
+- `POST /services/start` checks all requested services before starting
+  them in order. Upgrade the CLI and operator together for remote batch
+  starts. If an older operator returns HTTP 405, the CLI falls back to
+  individual starts without a batch preflight.
+- Local services can set `stop_parent_only: true` to send SIGTERM only to
+  the parent while its children finish work. At the deadline, process-compose
+  kills the group only if the parent is still running. Children left behind
+  by an earlier exit can survive. Container behavior is unchanged. Finish
+  work before the first restart, which uses the old stop settings.
+  [Rollout and rollback
+  instructions](docs/guide/manifest.md#graceful-shutdown) cover reverting
+  the manifest **before** downgrading the operator.
+
+### Changed
+
+- Angee now manages `parentOnly` on all local services. The next apply
+  clears a hand-set value unless the manifest sets `stop_parent_only: true`.
+- `angee start` preflights the selection and applies the current definition
+  to stopped services without starting dependencies. Running services keep
+  running. A local service in restart backoff receives its updated definition.
+  Restart the supervisor to load newly declared local services.
+- `angee down` waits for local shutdown before stopping Compose services.
+  If local shutdown cannot be confirmed, Compose stays up.
+- Native updates allow the old shutdown grace plus 15 seconds. Project
+  updates sum the old graces because replacements run in sequence. Angee
+  checks process state after a lost reply without repeating the POST.
+
 ## v0.29.2 — 2026-12-01
 
 ### Fixed

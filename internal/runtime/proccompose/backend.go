@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ang-ee/angee-operator/internal/logctx"
@@ -31,9 +31,8 @@ import (
 
 const processComposeInstallPackage = "github.com/f1bonacc1/process-compose@latest"
 
-// controlPlaneTimeout bounds every process-compose control-plane HTTP request.
-// The API is a loopback service, so this ceiling only guards against a wedged
-// supervisor; each request still honours the caller's context on top of it.
+// controlPlaneTimeout bounds control-plane reads. Replacing a definition
+// can block through the live process's grace, so writes use postMutation.
 const controlPlaneTimeout = 30 * time.Second
 
 // controlPlaneClient issues the process-compose REST calls. It replaces
@@ -157,6 +156,17 @@ func (b Backend) upArgs(target runtime.Target, detached bool) []string {
 }
 
 func (b Backend) Down(ctx context.Context, target runtime.Target) error {
+	target.ControlPort = effectiveControlPort(target.ControlPort)
+	serving, err := b.supervisorServing(ctx, target)
+	if err != nil || !serving {
+		return err
+	}
+	if err := b.checkSupervisorProject(ctx, target); err != nil {
+		if b.supervisorGone(ctx, target) {
+			return nil
+		}
+		return err
+	}
 	// `down` is a CLIENT command in process-compose v2 — it connects to
 	// the running supervisor and asks it to terminate. Do NOT pass -f
 	// (config-file flag is for `up`, the server command); doing so makes
@@ -165,14 +175,114 @@ func (b Backend) Down(ctx context.Context, target runtime.Target) error {
 	// supervisor requires.
 	args := b.clientArgs(target.ControlPort)
 	args = append(args, "down")
-	_, err := b.run(ctx, target.Root, target.EnvFile, args...)
-	return err
+	_, downErr := b.run(ctx, target.Root, target.EnvFile, args...)
+	// The native down command waits through the old definitions' graces.
+	// Its exit code alone is insufficient to let Compose tear down dependencies.
+	// Check the entire live project, including services since removed from disk.
+	target.Services = nil
+	stopped, err := b.servicesStopped(ctx, target)
+	if err != nil {
+		if b.supervisorGone(ctx, target) {
+			return nil
+		}
+		return errors.Join(downErr, fmt.Errorf("confirm local shutdown: %w", err))
+	}
+	if !stopped {
+		return errors.Join(downErr, errors.New("process-compose still has active services after down"))
+	}
+	return nil
+}
+
+// The supervisor can close its listener between a successful probe and
+// the next read. Only a refused connection confirms that it has gone.
+func (b Backend) supervisorGone(ctx context.Context, target runtime.Target) bool {
+	serving, err := b.supervisorServing(ctx, target)
+	return err == nil && !serving
 }
 
 func (b Backend) Start(ctx context.Context, target runtime.Target) error {
+	plan, err := b.PlanStart(ctx, target)
+	if err != nil {
+		return err
+	}
+	return plan.Run(ctx, target.Services)
+}
+
+// PlanStart checks the whole selection before changing any process. Unlike
+// Up, start never expands dependencies or registers a missing process.
+func (b Backend) PlanStart(ctx context.Context, target runtime.Target) (runtime.StartPlan, error) {
+	target.ControlPort = effectiveControlPort(target.ControlPort)
+	if err := b.checkSupervisorProject(ctx, target); err != nil {
+		return nil, err
+	}
+	if len(target.Configuration) == 0 {
+		return nil, fmt.Errorf("start requires the resolved process-compose configuration")
+	}
+	document, err := compiledFile(target)
+	if err != nil {
+		return nil, err
+	}
+	states := make(map[string]*processListEntry, len(target.Services))
+	for _, name := range target.Services {
+		state, err := b.processState(ctx, target, name)
+		if err != nil {
+			return nil, fmt.Errorf("get state of process %s: %w", name, err)
+		}
+		states[name] = state
+	}
+	plan := make(runtime.StartPlan)
+	for _, name := range target.Services {
+		needed, err := needsStart(states[name], name, target.ControlPort)
+		if err != nil {
+			return nil, err
+		}
+		if !needed {
+			continue
+		}
+		process, ok := document.Processes[name]
+		if !ok {
+			return nil, fmt.Errorf("process %s is absent from the generated process-compose config", name)
+		}
+		updates, err := processUpdates(process, target.DependenciesSatisfied)
+		if err != nil {
+			return nil, err
+		}
+		plan[name] = func(ctx context.Context) error {
+			// Earlier names may have taken a full grace to start. A crash
+			// loop can have recovered or entered teardown in the meantime.
+			before, err := b.knownProcessState(ctx, target, name)
+			if err != nil {
+				return err
+			}
+			if needed, err := needsStart(before, name, target.ControlPort); err != nil || !needed {
+				return err
+			}
+			return b.upProcess(ctx, target, name, updates, before, true)
+		}
+	}
+	return plan, nil
+}
+
+func needsStart(state *processListEntry, name string, port int) (bool, error) {
+	if state == nil {
+		return false, &runtime.ProcessNotLoadedError{Name: name, ControlPort: port}
+	}
+	switch strings.ToLower(strings.TrimSpace(state.Status)) {
+	case "pending", "launching", "launched", "running":
+		return false, nil
+	case "terminating":
+		return false, &runtime.ProcessStoppingError{Name: name}
+	case "disabled", "completed", "error", "skipped", "restarting":
+		return true, nil
+	default:
+		return false, fmt.Errorf("cannot start process %s in status %q", name, state.Status)
+	}
+}
+
+// startProcess launches an already prepared definition without re-entering Start.
+func (b Backend) startProcess(ctx context.Context, target runtime.Target, name string) error {
 	args := b.clientArgs(target.ControlPort)
-	args = append(args, "process", "start")
-	args = append(args, target.Services...)
+	args = append(args, "process", "start", name)
 	_, err := b.run(ctx, target.Root, target.EnvFile, args...)
 	return err
 }
@@ -231,7 +341,7 @@ func (b Backend) Stop(ctx context.Context, target runtime.Target) error {
 // may still launch: each is absent from the supervisor, or alreadyStopped, or
 // the supervisor no longer serves at all. A supervisor that now serves another
 // stack's project is an error, since its process table says nothing of this
-// stack's processes.
+// stack's processes. With no names, check the supervisor's entire process table.
 func (b Backend) servicesStopped(ctx context.Context, target runtime.Target) (bool, error) {
 	serving, err := b.supervisorServing(ctx, target)
 	if err != nil {
@@ -242,6 +352,19 @@ func (b Backend) servicesStopped(ctx context.Context, target runtime.Target) (bo
 	}
 	if err := b.checkSupervisorProject(ctx, target); err != nil {
 		return false, err
+	}
+	if len(target.Services) == 0 {
+		// A generated project may outlive its last manifest service.
+		states, err := nativeProcesses(ctx, target)
+		if err != nil {
+			return false, err
+		}
+		for i := range states {
+			if !alreadyStopped(&states[i]) {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 	for _, name := range target.Services {
 		state, err := b.processState(ctx, target, name)
@@ -377,35 +500,43 @@ func upOrder(document File, names []string) ([]string, error) {
 // except a Disabled process, whose replacement keeps the flag and stays down;
 // otherwise the process is started explicitly, as applyProcess restarts it.
 func (b Backend) upProcess(ctx context.Context, target runtime.Target, name string, updates map[string]any, before *processListEntry, named bool) error {
+	if before == nil {
+		return &runtime.ProcessNotLoadedError{Name: name, ControlPort: target.ControlPort}
+	}
 	// A named process its restart policy is relaunching gets the compiled
 	// definition, so a manifest fix reaches a crash loop: process-compose
 	// replaces a process whose definition changed and runs the new one at once.
 	// An unchanged one is left to the restart already under way, which
 	// `process start` would refuse anyway.
 	if named && strings.EqualFold(strings.TrimSpace(before.Status), "restarting") {
-		_, err := b.updateProcess(ctx, target, name, updates)
+		_, err := b.updateProcess(ctx, target, name, before, updates)
 		return err
 	}
 	if !upStarts(before.Status, named) {
 		return nil
 	}
-	posted, err := b.updateProcess(ctx, target, name, updates)
+	result, err := b.updateProcess(ctx, target, name, before, updates)
 	if err != nil {
 		return err
 	}
-	if posted {
-		after, err := b.processState(ctx, target, name)
+	if result == updateRelaunched {
+		return nil
+	}
+	if result == updatePosted {
+		after, err := b.knownProcessState(ctx, target, name)
 		if err != nil {
 			return fmt.Errorf("confirm update of process %s: %w", name, err)
 		}
+		if _, err := needsStart(after, name, target.ControlPort); err != nil {
+			return err
+		}
 		// A replacement that is already on its way to running, relaunched or
 		// not, is what `up` asked for; `process start` would refuse it.
-		if processRelaunched(before, after) || (after != nil && !upStarts(after.Status, true)) {
+		if processRelaunched(before, after) || !upStarts(after.Status, true) {
 			return nil
 		}
 	}
-	target.Services = []string{name}
-	return b.Start(ctx, target)
+	return b.startProcess(ctx, target, name)
 }
 
 // upStarts reports whether Up starts a process the supervisor knows, given its
@@ -441,11 +572,10 @@ func (b Backend) supervisorServing(ctx context.Context, target runtime.Target) (
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		// Matching the dial step rather than ECONNREFUSED keeps this portable:
-		// Windows reports a refusal as WSAECONNREFUSED, which syscall's
-		// ECONNREFUSED does not match there.
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
+		// Only a refused connection proves absence. A dial timeout or
+		// resource error must never release the stack's dependencies.
+		const wsaConnRefused = syscall.Errno(10061) // Windows WSAECONNREFUSED
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, wsaConnRefused) {
 			return false, nil
 		}
 		return false, err
@@ -737,7 +867,7 @@ func sameInstant(a, b *time.Time) bool {
 // posted document with its own typed copy (ProcessConfig.Compare) and answers
 // 200 without touching the process when it finds them equal. updateProcess
 // compares field by field against the config the supervisor serves, which omits
-// every zero value (a probe's initialDelay 0, an empty workingDir) and carries
+// every zero value (a probe's initialDelay 0) and carries
 // defaults of its own (a probe's numPort and statusCode), so an unchanged
 // definition can look changed here, be posted, and be discarded there. The
 // response is the same either way, which leaves the supervisor's process state
@@ -750,12 +880,15 @@ func (b Backend) applyProcess(ctx context.Context, target runtime.Target, name s
 	if err != nil {
 		return err
 	}
-	posted, err := b.updateProcess(ctx, target, name, updates)
+	result, err := b.updateProcess(ctx, target, name, before, updates)
 	if err != nil {
 		return err
 	}
-	if posted {
-		after, err := b.processState(ctx, target, name)
+	if result == updateRelaunched {
+		return nil
+	}
+	if result == updatePosted {
+		after, err := b.knownProcessState(ctx, target, name)
 		if err != nil {
 			return fmt.Errorf("confirm update of process %s: %w", name, err)
 		}
@@ -805,6 +938,16 @@ func processRelaunched(before, after *processListEntry) bool {
 	return isTerminalState(strings.ToLower(strings.TrimSpace(before.Status))) && !isTerminalState(afterStatus)
 }
 
+// A process seen at preflight or during an update may briefly disappear
+// while the supervisor replaces it. Retrying is enough in that case.
+func (b Backend) knownProcessState(ctx context.Context, target runtime.Target, name string) (*processListEntry, error) {
+	state, err := b.processState(ctx, target, name)
+	if err == nil && state == nil {
+		return nil, &runtime.ProcessNotLoadedError{Name: name, ControlPort: target.ControlPort, Replacing: true}
+	}
+	return state, err
+}
+
 // processState returns the supervisor's live state of one process, or nil when
 // it has no process of that name. The endpoint serves the same native document
 // as one `process-compose list -o json` entry.
@@ -843,30 +986,35 @@ func processMissing(status int, body []byte) bool {
 
 // updateProcess posts the compiled definition of a process to the supervisor
 // when it differs from the native config the supervisor serves, registering the
-// process first when it is missing. The result reports whether an update was
-// posted. It does not say what the supervisor did with it: see applyProcess.
-func (b Backend) updateProcess(ctx context.Context, target runtime.Target, name string, updates map[string]any) (bool, error) {
+// process first when it is missing. Only a relaunch observed during
+// reconciliation can skip the usual confirmation of a posted update.
+func (b Backend) updateProcess(ctx context.Context, target runtime.Target, name string, before *processListEntry, updates map[string]any) (updateResult, error) {
 	base := "http://127.0.0.1:" + strconv.Itoa(target.ControlPort)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/process/info/"+url.PathEscape(name), nil)
 	if err != nil {
-		return false, err
+		return updateUnchanged, err
 	}
 	setProcessToken(req, target.Root, target.EnvFile)
 	resp, err := controlPlaneClient.Do(req)
 	if err != nil {
-		return false, err
+		return updateUnchanged, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if processMissing(resp.StatusCode, body) {
+			// A process known at preflight disappeared. Never replace a
+			// project during start, or repeat registration during activation.
+			if before != nil {
+				return updateUnchanged, &runtime.ProcessNotLoadedError{Name: name, ControlPort: target.ControlPort, Replacing: true}
+			}
 			return b.addMissingProcess(ctx, target, name, updates)
 		}
-		return false, fmt.Errorf("get process config: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return updateUnchanged, fmt.Errorf("get process config: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var config map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&config); err != nil {
-		return false, err
+		return updateUnchanged, err
 	}
 	previousShutdownTimeout := nativeShutdownTimeout(config["shutDownParams"])
 	config["name"] = name
@@ -874,28 +1022,17 @@ func (b Backend) updateProcess(ctx context.Context, target runtime.Target, name 
 	for key, value := range updates {
 		normalized, err := jsonValue(value)
 		if err != nil {
-			return false, err
+			return updateUnchanged, err
 		}
-		// The named-update API accepts the complete native ProcessConfig and
-		// does not merge nested shutdown fields. Preserve settings owned by the
-		// existing supervisor definition (custom command, parent_only, etc.)
-		// while replacing the compiled fields Angee owns.
-		if key == "shutDownParams" && normalized != nil {
-			desired, desiredOK := normalized.(map[string]any)
-			current, currentOK := config[key].(map[string]any)
-			if desiredOK && currentOK {
-				merged := maps.Clone(current)
-				for nestedKey, nestedValue := range desired {
-					// SIGTERM is supplied for newly-added processes because the
-					// HTTP API skips the file loader's defaults. An existing
-					// process may own a custom signal; retain it.
-					if nestedKey == "signal" && current[nestedKey] != nil {
-						continue
-					}
-					merged[nestedKey] = nestedValue
-				}
-				normalized = merged
-			}
+		// The supervisor omits an empty workingDir. Posting it for every
+		// unchanged process can itself cause a relaunch.
+		if key == "workingDir" && normalized == "" && config[key] == nil {
+			continue
+		}
+		if key == "shutDownParams" {
+			current, _ := config[key].(map[string]any)
+			desired, _ := normalized.(map[string]any)
+			normalized = mergeShutdown(ctx, name, current, desired)
 		}
 		// The restart policy also carries exit_on_end and exit_on_skipped, which
 		// Angee does not compile; keep them. process-compose omits zero-valued
@@ -923,36 +1060,42 @@ func (b Backend) updateProcess(ctx context.Context, target runtime.Target, name 
 		}
 	}
 	if !changed {
-		return false, nil
+		return updateUnchanged, nil
 	}
 	if previousShutdownTimeout == 0 && nativeShutdownTimeout(config["shutDownParams"]) > 0 {
 		inactive, err := b.processSafelyInactive(ctx, target, name)
 		if err != nil {
-			return false, err
+			return updateUnchanged, err
 		}
 		if !inactive {
-			return false, fmt.Errorf("process %s is active without a shutdown timeout; stop it or restart the supervisor to load stop_grace_period before applying its configuration", name)
+			return updateUnchanged, fmt.Errorf("process %s is active without a shutdown timeout; stop it or restart the supervisor to load stop_grace_period before applying its configuration", name)
 		}
 	}
-	payload, err := json.Marshal(config)
-	if err != nil {
-		return false, err
+	return b.postMutation(ctx, target, "/process", name, before, previousShutdownTimeout, config)
+}
+
+// The native API replaces the whole object. Only these two keys belong to
+// the manifest. Match the supervisor's omission of zero values on readback.
+func mergeShutdown(ctx context.Context, name string, current, desired map[string]any) map[string]any {
+	merged := maps.Clone(current)
+	if merged == nil {
+		merged = make(map[string]any)
 	}
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/process", bytes.NewReader(payload))
-	if err != nil {
-		return false, err
+	for _, key := range []string{"shutDownTimeout", "parentOnly"} {
+		delete(merged, key)
+		if v := desired[key]; v != nil && v != false && v != float64(0) {
+			merged[key] = v
+		}
 	}
-	post.Header.Set("Content-Type", "application/json")
-	setProcessToken(post, target.Root, target.EnvFile)
-	result, err := controlPlaneClient.Do(post)
-	if err != nil {
-		return false, err
+	if merged["parentOnly"] == true {
+		for _, key := range []string{"shutDownCommand", "sendKeys", "signal"} {
+			value := current[key]
+			if value != nil && value != "" && !(key == "signal" && value == float64(15)) {
+				logctx.From(ctx).WarnContext(ctx, "process-compose shutdown override prevents a warm SIGTERM", "process", name, "setting", key)
+			}
+		}
 	}
-	defer result.Body.Close()
-	if result.StatusCode >= 300 {
-		return false, fmt.Errorf("update process config: %s", result.Status)
-	}
-	return true, nil
+	return merged
 }
 
 func nativeShutdownTimeout(value any) int {
@@ -965,12 +1108,9 @@ func nativeShutdownTimeout(value any) int {
 }
 
 func (b Backend) processSafelyInactive(ctx context.Context, target runtime.Target, name string) (bool, error) {
-	state, err := b.processState(ctx, target, name)
+	state, err := b.knownProcessState(ctx, target, name)
 	if err != nil {
 		return false, err
-	}
-	if state == nil {
-		return false, fmt.Errorf("get process state: no such process: %s", name)
 	}
 	if state.IsRunning {
 		return false, nil
@@ -985,6 +1125,33 @@ func (b Backend) processSafelyInactive(ctx context.Context, target runtime.Targe
 	}
 }
 
+func nativeProcesses(ctx context.Context, target runtime.Target) ([]processListEntry, error) {
+	base := "http://127.0.0.1:" + strconv.Itoa(target.ControlPort)
+	list, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/processes", nil)
+	if err != nil {
+		return nil, err
+	}
+	setProcessToken(list, target.Root, target.EnvFile)
+	response, err := controlPlaneClient.Do(list)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode >= 300 {
+		return nil, fmt.Errorf("list processes: %s", response.Status)
+	}
+	var states struct {
+		Data []processListEntry `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&states); err != nil {
+		return nil, err
+	}
+	if states.Data == nil {
+		return nil, fmt.Errorf("list processes: supervisor returned no process table")
+	}
+	return states.Data, nil
+}
+
 // addMissingProcess round-trips every current native process configuration
 // before adding the compiled process. POST /project replaces the project set,
 // so a partial payload would remove unrelated processes.
@@ -996,57 +1163,43 @@ func (b Backend) processSafelyInactive(ctx context.Context, target runtime.Targe
 // which is why Up refuses an unknown process instead. A transient job never
 // gets here: RunJob runs it under a private foreground supervisor
 // (runTransientJob) and leaves the shared project untouched.
-func (b Backend) addMissingProcess(ctx context.Context, target runtime.Target, name string, updates map[string]any) (bool, error) {
+func (b Backend) addMissingProcess(ctx context.Context, target runtime.Target, name string, updates map[string]any) (updateResult, error) {
 	if target.ProtectStopped {
-		return false, fmt.Errorf("cannot register service %s while services are held: process-compose project replacement can relaunch stopped processes; restart the supervisor to load declared services before retrying", name)
+		return updateUnchanged, fmt.Errorf("cannot register service %s while services are held: process-compose project replacement can relaunch stopped processes; restart the supervisor to load declared services before retrying", name)
 	}
 	base := "http://127.0.0.1:" + strconv.Itoa(target.ControlPort)
-	list, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/processes", nil)
+	states, err := nativeProcesses(ctx, target)
 	if err != nil {
-		return false, err
+		return updateUnchanged, err
 	}
-	setProcessToken(list, target.Root, target.EnvFile)
-	response, err := controlPlaneClient.Do(list)
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 300 {
-		return false, fmt.Errorf("list process configs: %s", response.Status)
-	}
-	var states struct {
-		Data []struct {
-			Name string `json:"name"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&states); err != nil {
-		return false, err
-	}
-	processes := make(map[string]any, len(states.Data)+1)
-	for _, state := range states.Data {
+	processes := make(map[string]any, len(states)+1)
+	totalGrace := 0
+	for _, state := range states {
 		info, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/process/info/"+url.PathEscape(state.Name), nil)
 		if err != nil {
-			return false, err
+			return updateUnchanged, err
 		}
 		setProcessToken(info, target.Root, target.EnvFile)
 		current, err := controlPlaneClient.Do(info)
 		if err != nil {
-			return false, err
+			return updateUnchanged, err
 		}
 		if current.StatusCode >= 300 {
 			_ = current.Body.Close()
-			return false, fmt.Errorf("get process config %s: %s", state.Name, current.Status)
+			return updateUnchanged, fmt.Errorf("get process config %s: %s", state.Name, current.Status)
 		}
 		var config map[string]any
 		decodeErr := json.NewDecoder(current.Body).Decode(&config)
 		closeErr := current.Body.Close()
 		if decodeErr != nil {
-			return false, decodeErr
+			return updateUnchanged, decodeErr
 		}
 		if closeErr != nil {
-			return false, closeErr
+			return updateUnchanged, closeErr
 		}
 		processes[state.Name] = config
+		// UpdateProject waits for each old process to stop in sequence.
+		totalGrace += nativeShutdownTimeout(config["shutDownParams"])
 	}
 	// POST /project accepts decoded native types directly, bypassing the file
 	// loader that normally supplies these required identity/default fields.
@@ -1062,40 +1215,25 @@ func (b Backend) addMissingProcess(ctx context.Context, target runtime.Target, n
 	for key, value := range updates {
 		normalized, err := jsonValue(value)
 		if err != nil {
-			return false, err
+			return updateUnchanged, err
 		}
 		compiled[key] = normalized
 	}
 	processes[name] = compiled
-	payload, err := json.Marshal(map[string]any{"processes": processes})
-	if err != nil {
-		return false, err
-	}
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/project", bytes.NewReader(payload))
-	if err != nil {
-		return false, err
-	}
-	post.Header.Set("Content-Type", "application/json")
-	setProcessToken(post, target.Root, target.EnvFile)
-	result, err := controlPlaneClient.Do(post)
-	if err != nil {
-		return false, err
-	}
-	defer result.Body.Close()
-	if result.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(result.Body, 4096))
-		return false, fmt.Errorf("add process config: %s: %s", result.Status, strings.TrimSpace(string(body)))
+	if _, err := b.postMutation(ctx, target, "/project", name, nil, totalGrace, map[string]any{"processes": processes}); err != nil {
+		return updateUnchanged, fmt.Errorf("add process config: %w", err)
 	}
 	activation := maps.Clone(updates)
 	activation["disabled"] = false
-	changed, err := b.updateProcess(ctx, target, name, activation)
+	placeholder := &processListEntry{Name: name, Status: "Disabled"}
+	result, err := b.updateProcess(ctx, target, name, placeholder, activation)
 	if err != nil {
-		return false, fmt.Errorf("activate added process: %w", err)
+		return updateUnchanged, fmt.Errorf("activate added process: %w", err)
 	}
-	if !changed {
-		return false, fmt.Errorf("activate added process: native placeholder was not updated")
+	if result == updateUnchanged {
+		return updateUnchanged, fmt.Errorf("activate added process: native placeholder was not updated")
 	}
-	return true, nil
+	return result, nil
 }
 
 // setProcessToken sends the supervisor's API token, when process-compose has

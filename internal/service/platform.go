@@ -883,7 +883,7 @@ func compile(stack *manifest.Stack, root string, resolvedSecrets map[string]stri
 			return nil, fmt.Errorf("service %s workdir: %w", name, err)
 		}
 		stopGracePeriod := service.NormalizedStopGracePeriod()
-		stopTimeout, err := serviceStopTimeout(stopGracePeriod)
+		stopTimeout, err := serviceStopTimeout(stopGracePeriod, service.StopParentOnly)
 		if err != nil {
 			return nil, fmt.Errorf("service %s stop_grace_period: %w", name, err)
 		}
@@ -932,8 +932,13 @@ func compile(stack *manifest.Stack, root string, resolvedSecrets map[string]stri
 				return nil, fmt.Errorf("service %s ready: %w", name, err)
 			}
 			logLocation, logConfig := processLogFile(root, name)
+			line := shellCommand(command)
+			if service.StopParentOnly {
+				// Replace the supervisor's shell so the program owns the tracked PID.
+				line = "exec " + line
+			}
 			compiled.ProcessCompose.Processes[name] = proccompose.Process{
-				Command:        shellCommand(command),
+				Command:        line,
 				Environment:    envList(env),
 				WorkingDir:     workdir,
 				ReadinessProbe: readinessProbe,
@@ -995,7 +1000,7 @@ func compile(stack *manifest.Stack, root string, resolvedSecrets map[string]stri
 		if workdir != "" && !filepath.IsAbs(workdir) {
 			workdir = filepath.Join(root, workdir)
 		}
-		shutdown, err := serviceStopTimeout(manifest.DefaultStopGracePeriod)
+		shutdown, err := serviceStopTimeout(manifest.DefaultStopGracePeriod, false)
 		if err != nil {
 			return nil, fmt.Errorf("job %s default stop grace: %w", name, err)
 		}
@@ -1214,7 +1219,7 @@ func durationSecondsCeil(value string) (int, error) {
 	return int(seconds), nil
 }
 
-func serviceStopTimeout(value string) (*proccompose.Shutdown, error) {
+func serviceStopTimeout(value string, parentOnly bool) (*proccompose.Shutdown, error) {
 	if value == "" {
 		return nil, nil
 	}
@@ -1228,7 +1233,7 @@ func serviceStopTimeout(value string) (*proccompose.Shutdown, error) {
 	// process-compose's file loader normally supplies SIGTERM (15), but its
 	// named-update API accepts an already-decoded process and does not run that
 	// defaulting pass. Carry the native default in the transient update too.
-	return &proccompose.Shutdown{TimeoutSeconds: seconds, Signal: 15}, nil
+	return &proccompose.Shutdown{TimeoutSeconds: seconds, Signal: 15, ParentOnly: parentOnly}, nil
 }
 
 func escapeRuntimeInterpolation(value string) string {

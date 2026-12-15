@@ -252,6 +252,40 @@ func TestOperatorHTTPErrorPreservesStatusAndFields(t *testing.T) {
 	}
 }
 
+func TestServiceStartBatchCompatibility(t *testing.T) {
+	for _, scenario := range []string{"old operator", "batch not found"} {
+		t.Run(scenario, func(t *testing.T) {
+			mux := http.NewServeMux()
+			// The legacy mux matches /services/start only for PATCH.
+			mux.HandleFunc("PATCH /services/{name}", http.NotFound)
+			var started []string
+			mux.HandleFunc("POST /services/{name}/start", func(w http.ResponseWriter, r *http.Request) {
+				started = append(started, r.PathValue("name"))
+				w.WriteHeader(http.StatusNoContent)
+			})
+			if scenario == "batch not found" {
+				mux.HandleFunc("POST /services/start", func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, `{"error":"unknown service"}`, http.StatusNotFound)
+				})
+			}
+			server := httptest.NewServer(mux)
+			names := []string{"db", "worker"}
+			err := New(server.URL).ServiceStart(t.Context(), names)
+			server.Close()
+			if scenario == "old operator" {
+				if err != nil || !reflect.DeepEqual(started, names) {
+					t.Fatalf("legacy starts %v, error %v", started, err)
+				}
+			} else {
+				var missing *RemoteNotFound
+				if !errors.As(err, &missing) || len(started) != 0 {
+					t.Fatalf("batch failure started %v, error %v", started, err)
+				}
+			}
+		})
+	}
+}
+
 func TestServiceUpdateFromTemplateUsesDedicatedRoute(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/services/agent%2Fone/template/update" {

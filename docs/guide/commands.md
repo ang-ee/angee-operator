@@ -330,6 +330,31 @@ from another shell — the follower re-attaches to its logs. Ctrl-C stops the lo
 processes and log stream while containers remain running; `angee down` performs a
 full shutdown. Runtime actions are routed by each service's `runtime` value.
 
+`angee start` checks all requested services first, then starts them in
+the order given without starting dependencies. After a template update,
+`start` applies the current definition to stopped services. Use `restart`
+when a running service needs the change.
+
+- Local services that are running or launching are left alone. A service
+  in restart backoff receives the current definition. If a service is
+  stopping, retry after it stops. A newly declared local service needs
+  a supervisor restart before `start` can use it.
+- For an exited or created container, Compose runs `up -d --no-deps`.
+  Compose can recreate it if the configuration or image changed. Running
+  and restarting containers are left alone. Use `angee service up` to
+  create a missing container.
+
+Upgrade the CLI and operator together for remote batch starts. If an older
+operator rejects `POST /services/start` with HTTP 405, the CLI starts one
+service at a time. That operator cannot check the whole selection first
+or apply updated definitions on start.
+
+`angee down` stops local processes before their Compose dependencies.
+If Angee cannot confirm the local stop, Compose services stay up. Check
+the supervisor on the reported port and retry. Once you have verified
+that the local processes have stopped, you can also run the Docker
+Compose command shown in the error on the stack host.
+
 `angee dev` reports a failed bring-up. Once the jobs it started have finished,
 a job that exited non-zero, or services and jobs the runtime skipped because a
 dependency failed, produce one summary line, and the command exits non-zero:

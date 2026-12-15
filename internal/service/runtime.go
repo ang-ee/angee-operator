@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -412,18 +413,51 @@ func (p *Platform) StackDown(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	var downErrors []error
+	// Local workers may still need the database and broker while draining.
+	target := runtime.Target{Root: p.root, EnvFile: p.runtimeEnvFile(stack)}
+	// A supervisor keeps its definitions in memory even if its file goes
+	// missing. Conversely, a generated project can outlive a manifest edit.
+	_, statErr := os.Stat(filepath.Join(p.root, "process-compose.yaml"))
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if statErr == nil || declaresLocalProcesses(stack) {
+		local := target
+		local.ControlPort = processComposeControlPort(stack)
+		if err := p.procBackend.Down(ctx, local); err != nil {
+			failure := fmt.Errorf("cannot confirm local shutdown on 127.0.0.1:%d: %w", local.ControlPort, err)
+			file := filepath.Join(p.root, "docker-compose.yaml")
+			if _, statErr := os.Stat(file); errors.Is(statErr, os.ErrNotExist) {
+				return failure
+			}
+			args := []string{"docker", "compose", "-f", file}
+			if _, err := os.Stat(target.EnvFile); err == nil {
+				args = append(args, "--env-file", target.EnvFile)
+			}
+			return fmt.Errorf("%w. Leaving Compose services running. After verifying that local processes have stopped, run on the stack host: %s",
+				failure, shellCommand(append(args, "down")))
+		}
+	}
 	if _, statErr := os.Stat(filepath.Join(p.root, "docker-compose.yaml")); statErr == nil {
-		downErrors = append(downErrors, p.composeBackend.Down(ctx, runtime.Target{Root: p.root, EnvFile: p.runtimeEnvFile(stack)}))
+		return p.composeBackend.Down(ctx, target)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		downErrors = append(downErrors, statErr)
+		return statErr
 	}
-	if _, statErr := os.Stat(filepath.Join(p.root, "process-compose.yaml")); statErr == nil {
-		downErrors = append(downErrors, p.procBackend.Down(ctx, runtime.Target{Root: p.root, EnvFile: p.runtimeEnvFile(stack), ControlPort: processComposeControlPort(stack)}))
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		downErrors = append(downErrors, statErr)
+	return nil
+}
+
+func declaresLocalProcesses(stack *manifest.Stack) bool {
+	for _, service := range stack.Services {
+		if service.Runtime == manifest.RuntimeLocal {
+			return true
+		}
 	}
-	return errors.Join(downErrors...)
+	for _, job := range stack.Jobs {
+		if job.Runtime == manifest.RuntimeLocal {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Platform) ServiceUp(ctx context.Context, names []string) error {
@@ -578,7 +612,7 @@ func (p *Platform) serviceRuntimeAction(ctx context.Context, action string, name
 			return err
 		}
 	}
-	compiled, err := p.stackPrepare(ctx, nil, true, "", false, action == "restart")
+	compiled, err := p.stackPrepare(ctx, nil, true, "", false, action == "restart" || action == "start")
 	if err != nil {
 		return err
 	}
@@ -606,15 +640,7 @@ func (p *Platform) serviceRuntimeAction(ctx context.Context, action string, name
 		}
 		return nil
 	case "start":
-		if len(container) > 0 {
-			if err := p.composeBackend.Start(ctx, containerTarget); err != nil {
-				return err
-			}
-		}
-		if len(local) > 0 {
-			return p.procBackend.Start(ctx, localTarget)
-		}
-		return nil
+		return p.startRuntimeServices(ctx, compiled, names, containerTarget, localTarget)
 	case "stop":
 		if len(container) > 0 {
 			if err := p.composeBackend.Stop(ctx, containerTarget); err != nil {
@@ -638,6 +664,43 @@ func (p *Platform) serviceRuntimeAction(ctx context.Context, action string, name
 	default:
 		return fmt.Errorf("unknown service runtime action %q", action)
 	}
+}
+
+// startRuntimeServices prepares both sides of a mixed selection before
+// executing either. A missing local process must leave containers untouched.
+func (p *Platform) startRuntimeServices(ctx context.Context, compiled *CompiledStack, names []string, containers, local runtime.Target) error {
+	plan := make(runtime.StartPlan)
+	for _, group := range []struct {
+		kind    manifest.Runtime
+		backend runtime.Backend
+		target  runtime.Target
+	}{
+		{manifest.RuntimeContainer, p.composeBackend, containers},
+		{manifest.RuntimeLocal, p.procBackend, local},
+	} {
+		target := group.target
+		if len(target.Services) == 0 {
+			continue
+		}
+		config, err := p.compiledRuntimeConfiguration(compiled, group.kind)
+		if err != nil {
+			return err
+		}
+		target.Configuration = config
+		if len(target.Services) == len(names) {
+			return group.backend.Start(ctx, target)
+		}
+		planner, ok := group.backend.(runtime.StartPlanner)
+		if !ok {
+			return fmt.Errorf("%s runtime cannot preflight a mixed start", group.kind)
+		}
+		actions, err := planner.PlanStart(ctx, target)
+		if err != nil {
+			return err
+		}
+		maps.Copy(plan, actions)
+	}
+	return plan.Run(ctx, names)
 }
 
 func (p *Platform) applyRuntimeConfiguration(ctx context.Context, compiled *CompiledStack, kind manifest.Runtime, backend runtime.Backend, target runtime.Target) error {

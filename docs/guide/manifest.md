@@ -262,10 +262,54 @@ with `bind source path does not exist`, rather than Docker creating an empty
 root-owned directory in its place. A writable bind of a missing path is still
 created, as before.
 
+### Graceful shutdown
+
 Set `stop_grace_period` to bound graceful shutdown before the runtime
 force-stops a service. The value uses Go duration syntax, such as `30s` or
-`2m`. Compose receives the duration directly; process-compose rounds it up to
+`2m`. Compose receives the duration directly. process-compose rounds it up to
 whole seconds. The default is `10s`.
+
+For a local worker that manages its own children, set `stop_parent_only`
+to send the initial SIGTERM to the worker alone. This gives it time to
+finish work with its children. If the parent is still running at the
+deadline, process-compose sends SIGKILL to the entire process group.
+
+```yaml
+services:
+  worker:
+    runtime: local
+    command: [worker, run]
+    stop_parent_only: true
+    stop_grace_period: 60s
+```
+
+Angee prefixes the quoted command with `exec` so process-compose tracks
+the program's PID. If your command is a shell script, the script must
+also `exec` its long-running program. If the tracked parent exits early,
+process-compose cancels the deadline. Children it leaves behind receive
+neither the initial SIGTERM nor a later SIGKILL. The default is `false`,
+which keeps group signalling. Container services accept the field and
+ignore it.
+
+Angee manages the timeout and parent-only setting on each definition
+update. Omitting `stop_parent_only` clears a previous setting, including
+one made by hand. A live supervisor's shutdown command, send keys or
+custom signal can override SIGTERM. Angee preserves these settings and
+warns when they conflict with parent-only shutdown.
+
+**First rollout.** Install the new CLI or operator before rendering the
+field. Check `angee stack update --template --dry-run`. Stop sending work
+to the workers and wait for in-flight work to finish before applying the
+template and restarting the services. This first stop still uses
+the old definition, typically group TERM with a 10-second grace. Verify
+`parentOnly: true` and the expected `shutDownTimeout` in the supervisor's
+`GET /process/info/<name>` response under `shutDownParams`.
+
+**Rollback.** Stop sending work to the workers. With the new operator still
+installed, render and apply the previous template and restart the services.
+Check that the live definitions omit `parentOnly` and show the
+previous timeout. Only then downgrade the operator. Older operators reject
+any manifest that still contains `stop_parent_only`, even when set to `false`.
 
 ### Restart policy
 

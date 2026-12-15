@@ -463,6 +463,47 @@ func TestBackendStatusUsesEnvFile(t *testing.T) {
 	}
 }
 
+func TestStartAppliesOnlyStoppedContainers(t *testing.T) {
+	for _, tc := range []struct {
+		state     string
+		wantError bool
+	}{
+		{"running", false}, {"restarting", false}, {"paused", true}, {"missing", true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			status := `{"Service":"worker","State":"exited"}
+{"Service":"web","State":"created"}
+`
+			if tc.state != "missing" {
+				status += `{"Service":"db","State":"` + tc.state + `"}`
+			}
+			runner := &jobRunner{answer: func(_ context.Context, _ []string) ([]byte, error) {
+				return []byte(status), nil
+			}}
+			target := runtime.Target{Root: "/stack", Services: []string{"web", "worker", "db"}, Configuration: []byte("services: {}")}
+			err := (Backend{Runner: runner}).Start(t.Context(), target)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("Start error = %v", err)
+			}
+			want := [][]string{{"compose", "-f", "-", "ps", "--format", "json", "--all"}}
+			if !tc.wantError {
+				for _, name := range []string{"web", "worker"} {
+					want = append(want, []string{"compose", "-f", "-", "up", "-d", "--no-deps", name})
+				}
+			}
+			commands := runner.recorded()
+			if len(commands) != len(want) {
+				t.Fatalf("commands = %v, want %v", commands, want)
+			}
+			for i, cmd := range commands {
+				if cmd.name != "docker" || !slices.Equal(cmd.args, want[i]) || !bytes.Equal(cmd.input, target.Configuration) {
+					t.Fatalf("command %d = %v, want in-memory %v", i, cmd, want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestBackendStatusAllListsStoppedContainers(t *testing.T) {
 	runner := &recordingRunner{out: []byte(`{"Service":"migrate","State":"exited","ExitCode":3}` + "\n")}
 	backend := Backend{Runner: runner}

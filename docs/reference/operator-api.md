@@ -257,6 +257,7 @@ PATCH /services/{name}
 GET   /services/{name}/template-inputs
 POST  /services/{name}/template/update  re-render and reconcile a template-created service
 POST  /services/{name}/up        idempotent create-and-start
+POST  /services/start               start several services in request order
 POST  /services/{name}/start
 POST  /services/{name}/stop
 POST  /services/{name}/restart
@@ -265,6 +266,11 @@ GET   /services/{name}/logs
 GET   /services/{name}/logs/stream   live per-service log WebSocket
 GET   /services/{name}/endpoint      service endpoint + log-stream descriptor
 ```
+
+For a multi-service start, send `{"services":["web","worker"]}` to
+`POST /services/start`. The operator checks the full selection before
+starting any service. A failure during execution can leave earlier
+services running. The single-service endpoint remains available.
 
 ### Per-service live log socket
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,7 @@ type Target struct {
 	Attached    bool
 	ControlPort int
 	// Configuration is a request-scoped complete runtime document. Backends use
-	// it instead of generated disk state for input-bearing job operations.
+	// it instead of generated disk state for start, apply and job operations.
 	Configuration []byte
 }
 
@@ -67,6 +68,13 @@ func (e *ProcessNotLoadedError) Error() string {
 		return fmt.Sprintf("process-compose supervisor on 127.0.0.1:%d is replacing %s with its updated definition; retry once it has restarted", e.ControlPort, e.Name)
 	}
 	return fmt.Sprintf("process-compose supervisor on 127.0.0.1:%d has not loaded %s; restart the supervisor to load processes the stack declared after it started", e.ControlPort, e.Name)
+}
+
+// ProcessStoppingError is a temporary conflict with an ongoing shutdown.
+type ProcessStoppingError struct{ Name string }
+
+func (e *ProcessStoppingError) Error() string {
+	return fmt.Sprintf("process %s is stopping, retry after it stops", e.Name)
 }
 
 // LogsRequest asks a backend for the logs of its services. A backend returns
@@ -138,6 +146,30 @@ type Backend interface {
 	// and per-service log sockets; Logs remains the bounded-read path.
 	StreamLogs(ctx context.Context, req LogsRequest) (<-chan string, error)
 	Status(ctx context.Context, req StatusRequest) ([]ServiceStatus, error)
+}
+
+// StartPlanner separates checking names from mutating either runtime in a
+// mixed start request.
+type StartPlanner interface {
+	PlanStart(ctx context.Context, target Target) (StartPlan, error)
+}
+
+// StartPlan holds the actions needed for stopped services. Services already
+// running have no action. Plans are scoped to a single request.
+type StartPlan map[string]func(context.Context) error
+
+// Run executes each action once, in the caller's order.
+func (p StartPlan) Run(ctx context.Context, names []string) error {
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if start := p[name]; start != nil {
+			if err := start(ctx); err != nil {
+				return fmt.Errorf("start %s: %w", name, err)
+			}
+			delete(p, name)
+		}
+	}
+	return nil
 }
 
 // JobBackend executes a declared one-shot workload. Shared attempts retain

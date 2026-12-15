@@ -160,7 +160,7 @@ func (b *devLifecycleBackend) Down(context.Context, runtime.Target) error {
 	return b.downErr
 }
 
-func TestStackDownUsesGeneratedRuntimeArtifactsAndJoinsErrors(t *testing.T) {
+func TestStackDownKeepsComposeRunningOnLocalFailure(t *testing.T) {
 	root := t.TempDir()
 	stack := &manifest.Stack{Version: manifest.VersionCurrent, Kind: manifest.KindStack, Name: "down", Services: map[string]manifest.Service{}}
 	if err := manifest.SaveFile(manifest.Path(root), stack); err != nil {
@@ -180,11 +180,15 @@ func TestStackDownUsesGeneratedRuntimeArtifactsAndJoinsErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = platform.StackDown(t.Context())
-	if !errors.Is(err, composeErr) || !errors.Is(err, processErr) {
-		t.Fatalf("StackDown() error = %v, want both backend errors", err)
+	if errors.Is(err, composeErr) || !errors.Is(err, processErr) {
+		t.Fatalf("StackDown() error = %v, want local failure only", err)
 	}
-	if containers.down.Load() != 1 || local.down.Load() != 1 {
-		t.Fatalf("down calls = compose %d local %d, want 1 each", containers.down.Load(), local.down.Load())
+	if containers.down.Load() != 0 || local.down.Load() != 1 {
+		t.Fatalf("down calls = compose %d local %d, want only local", containers.down.Load(), local.down.Load())
+	}
+	local.downErr = nil
+	if err := platform.StackDown(t.Context()); !errors.Is(err, composeErr) {
+		t.Fatalf("StackDown() after local stop = %v, want compose failure", err)
 	}
 }
 

@@ -33,7 +33,7 @@ helper used by adapters or tests and should not be exposed directly.
 | `ServiceList` | Yes | Yes | Yes | - |
 | `ServiceEndpoint` | No | Yes | Yes | REST `GET /services/{name}/endpoint`; GraphQL `serviceEndpoint` ingress route lookup. |
 | `ServiceUp` | Yes | Yes | Yes | Create-and-start; idempotent across never-created services. |
-| `ServiceStart` | Yes | Yes | Yes | - |
+| `ServiceStart` | Yes | Yes | Yes | REST `POST /services/start` checks a batch together. The per-name route and GraphQL accept one service. |
 | `ServiceStop` | Yes | Yes | Yes | - |
 | `ServiceRestart` | Yes | Yes | Yes | - |
 | `IngressStatus` | No | Yes | Yes | REST `GET /ingress/status`; GraphQL `ingressStatus` route summary. |

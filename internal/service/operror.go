@@ -209,9 +209,12 @@ func (e unsupportedInput) Unwrap() []error { return []error{e.input, e.driver} }
 func classifyOperationError(err error) *OperationError {
 	var notFound *NotFoundError
 	var notLoaded *runtime.ProcessNotLoadedError
+	var stopping *runtime.ProcessStoppingError
 	var conflict *ConflictError
 	var invalid *InvalidInputError
 	switch {
+	case errors.As(err, &stopping):
+		return &OperationError{Code: CodeConflict, Err: err}
 	case errors.As(err, &notLoaded) && notLoaded.Replacing:
 		// The supervisor is swapping in an updated definition; a retry reads it.
 		return &OperationError{Code: CodeConflict, Err: err}
